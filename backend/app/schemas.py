@@ -1,0 +1,126 @@
+from enum import Enum
+from typing import Annotated, Literal, Any, Optional
+
+from pydantic import BaseModel, Field, conlist
+
+# state 
+class ConnState(str, Enum):
+    """used for status or state of a connection""" 
+    ONLINE = "ONLINE"
+    OFFLINE = "OFFLINE"
+
+
+class MissionState(str, Enum):
+    """used for status or state of the mission"""
+    IDLE = "IDLE"
+    PATH_LOADED = "PATH_LOADED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    PAUSED = "PAUSED"
+    LOST_COMMS = "COMMS_LOST"
+    STOPPED = "STOPPED"
+    FAULT = "FAULT"
+
+
+class MissionAction(str, Enum):
+    """used for status or state of the action's robot"""
+    SET_BACK = "SET_BACK"
+    START = "START"
+    PAUSE = "PAUSE"
+    RESUME = "RESUME"
+    RETURN = "RETURN" # return to intial position with same path
+    STOP = "STOP"
+
+# payload MQTT
+class RobotStatus(BaseModel):
+    """payload robot/status communication from esp32 to backend"""
+    conn_state : ConnState # LWT to get to know the backend the system is online or offline
+    mission_state : Optional[MissionState] = None
+    active_route_id: Optional[str] = None
+    gps_fix_type: Optional[int] = None
+    gps_sats: Optional[int] = None
+    gps_hdop: Optional[float] = None
+    cmps12_ready: Optional[bool] = None
+    origin_set: Optional[bool] = None
+    origin_lat: Optional[float] = None
+    origin_lon: Optional[float] = None
+    fault_code: Optional[str] = None
+    ts_ms: Optional[int] = None
+
+WheelArray = Annotated[list[float], conlist(float, min_length=4, max_length=4)]
+
+class RobotTelemetry(BaseModel):
+    """payload robot/telemtry state for telemetry data from esp32 to backend"""
+    ts_ms: int
+    seq: int
+    mission_state: MissionState
+    waypoint_id: int
+    lat: float
+    lon: float
+    fix_type: int
+    sats: int
+    hdop: float
+    east_m: float
+    north_m: float
+    heading_deg: float
+    yaw_rate_dps: float
+    target_vx: float
+    target_vy: float
+    target_wz: float
+    meas_vx: float
+    meas_vy: float
+    meas_wz: float
+    target_rpm: WheelArray
+    meas_rpm: WheelArray
+    cross_track_error_m: float
+    battery_v: Optional[float] = None
+
+class Waypoint(BaseModel):
+    wp_id: int = Field(..., ge=1)
+    east_m: float
+    north_m: float
+    target_speed_mps: float = Field(..., gt=0.0)
+    target_heading_deg: Optional[float] = None  # None = Tangent-Aligned mode
+
+
+class RouteCommand(BaseModel):
+    """payload for `robot/cmd/route` (Backend -> ESP32)."""
+    cmd_id: str
+    route_id: str
+    coord_frame: Literal["LOCAL_EN"] = "LOCAL_EN"
+    waypoints: list[Waypoint] = Field(..., min_length=1)
+
+class MissionCommand(BaseModel):
+    """payload for `robot/cmd/mission` (Backend -> ESP32)."""
+    cmd_id: str
+    action: MissionAction
+    experiment_id: Optional[str] = None
+
+class RobotAck(BaseModel):
+    """payload for `robot/ack` (ESP32 -> Backend)."""
+    cmd_id: str
+    accepted: bool
+    reason: Optional[str] = None
+    mission_state: MissionState
+    ts_ms: int
+
+class HeartbeatPayload(BaseModel):
+    """payload for `robot/heartbeat` (Backend -> ESP32, 1 Hz)."""
+    seq: int
+    ts_unix_ms: int
+
+# payload HTTP from backend to dashboard
+class RouteCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    coord_frame: Literal["LOCAL_EN"] = "LOCAL_EN"
+    waypoints: list[Waypoint] = Field(..., min_length=1)
+
+
+class MissionCommandRequest(BaseModel):
+    action: MissionAction
+
+
+class WsEnvelope(BaseModel):
+    """uniform WebSocket wrapper for `/ws/live`."""
+    type: Literal["telemetry", "status", "ack"]
+    data: dict[str, Any]
