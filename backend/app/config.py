@@ -19,7 +19,7 @@ class TopicSpec:
 
 
 class MqttTopics:
-    """official MQTT topic & transport contract (PRD Section 4.1)."""
+    """official MQTT topic & transport contract."""
     STATUS = TopicSpec("robot/status", qos=1, retain=True)
     TELEMETRY = TopicSpec("robot/telemetry", qos=0, retain=False)
     CMD_ROUTE = TopicSpec("robot/cmd/route", qos=1, retain=False)
@@ -37,7 +37,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # HTTP Server (0.0.0.0 agar dapat diakses smartphone pada hotspot 2.4 GHz)
+    # HTTP Server 
     app_host: str = "0.0.0.0"
     app_port: int = Field(default=8000, ge=1, le=65535)
 
@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     mqtt_password: Optional[str] = None
     mqtt_reconnect_interval_s: float = Field(default=2.0, gt=0.0)
 
-    # Timing & Watchdog Contract (PRD Section 4.3 & 5.2)
+    # Timing & Watchdog Contract 
     heartbeat_interval_s: float = Field(default=1.0, gt=0.0)
     ack_timeout_s: float = Field(default=3.0, gt=0.0)
 
