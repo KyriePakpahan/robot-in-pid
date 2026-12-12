@@ -45,7 +45,13 @@ bool compassConnect() {
   return false;
 }
 
+static uint32_t lastTryMs = 0;
+
 void compassUpdate() {
+  uint32_t now = millis();
+  if (!compassReady() && (now - lastTryMs < 1000)) return;
+  lastTryMs = now;
+
   Wire.beginTransmission(cfg::CMPS12_ADDR);
   Wire.write(cfg::CMPS12_REG_BEARING16);
   if (Wire.endTransmission(false) != 0) return;

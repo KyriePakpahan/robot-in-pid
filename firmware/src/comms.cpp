@@ -238,7 +238,7 @@ static void commsTask(void *) {
   WiFi.setSleep(false);          // latensi rendah untuk perintah manual
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("WiFi connecting");
+  Serial.print("WiFi connecting\n");
   while (WiFi.status() != WL_CONNECTED) { Serial.print("."); vTaskDelay(pdMS_TO_TICKS(500)); }
   Serial.print(" OK ");
   Serial.println(WiFi.localIP());
