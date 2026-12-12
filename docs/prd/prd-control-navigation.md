@@ -4,8 +4,8 @@
 | :--- | :--- |
 | Dokumen | Product Requirements Document (Track Control & Navigasi) |
 | Proyek | Smart Mecanum Transporter (GPS-Assisted Continuous Path Navigation) |
-| Versi | 0.1 (Draft untuk Review) |
-| Tanggal | 15 November 2026 |
+| Versi | 0.2 (Draft untuk Review) |
+| Tanggal | 11 Desember 2026 |
 | Pemilik Track | Tim Control & Embedded Firmware |
 | Dokumen Pasangan | [PRD Backend IoT, Telemetry Logger, dan Dashboard Monitoring](prd-backend-iot-dashboard.md) |
 
@@ -55,6 +55,29 @@ Modul `GY-GPS6MU2` dihubungkan ke konektor UART eksternal J10 pada PCB dengan pe
 
 ---
 
+### 2.3 Pemetaan Pin PCB (Diverifikasi dari `schematics.pdf`)
+Pemetaan berikut dibaca dari skematik PCB (repo `general-purpose-mobile-robot-pcb`) dan sama dengan pin pada robot lama. Urutan roda mengikuti PRD `[FL, FR, RL, RR]`.
+
+| Roda | Nama Net PCB | Driver / Kanal | PWM | IN1 | IN2 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| FL | `LF` | U3 kanal A | GPIO15 | GPIO0 | GPIO2 |
+| FR | `RF` | U3 kanal B | GPIO5 | GPIO16 | GPIO17 |
+| RL | `LB` | U2 kanal B | GPIO13 | GPIO14 | GPIO12 |
+| RR | `RB` | U2 kanal A | GPIO33 | GPIO25 | GPIO26 |
+
+| Sinyal | GPIO | Catatan |
+| :--- | :--- | :--- |
+| `R_STBY` (U3: FL, FR) | GPIO4 | LOW = *standby*. |
+| `L_STBY` (U2: RL, RR) | GPIO27 | LOW = *standby*. |
+| I2C `SDA` / `SCL` | GPIO32 / GPIO18 | Slot sensor (sebelumnya BMI160) untuk CMPS12. |
+| UART J10 `RX` / `TX` | GPIO23 / GPIO22 | Modul GPS. |
+| Soket servo `J1`, `J2`, `J3` | `SDA` (GPIO32), `SCL` (GPIO18), GPIO19 | `J1` dan `J2` berbagi jalur dengan I2C. |
+| Soket GPIO `J11`, `J12`, `J13` | GPIO1, GPIO3, GPIO21 | GPIO1 dan GPIO3 adalah UART0 (USB serial). |
+
+Polaritas motor mengikuti robot lama: pada kanal RR, `IN1 = GPIO25` dan `IN2 = GPIO26`, kebalikan dari label net `RB_AIN1`/`RB_AIN2` pada PCB, dan pemetaan itu dipertahankan.
+
+---
+
 ## 3. Gerbang Verifikasi Keselamatan Pra-Kontrol (*Hardware Verification Gates*)
 
 Meskipun unit robot fisik telah tersedia, seluruh butir berikut wajib diverifikasi dan dicatat hasilnya sebelum firmware *closed-loop* PID dan uji jalan di atas 1 m/s dijalankan.
@@ -67,6 +90,10 @@ Meskipun unit robot fisik telah tersedia, seluruh butir berikut wajib diverifika
    - Pastikan level logika pin TX/RX `GY-GPS6MU2` kompatibel dengan 3,3 V GPIO ESP32.
    - Pastikan kabel daya motor berarus tinggi ditempatkan terpisah dari antena keramik/eksternal GPS dan modul kompas CMPS12 untuk menekan gangguan elektromagnetik (*EMI*).
 5. **Ketiadaan Sensor Daya:** Karena PCB belum memiliki pembagi tegangan baterai ke ADC ESP32 maupun modul sensor arus, firmware wajib mengisi field `battery_v` dan `motor_current_a` dengan nilai `null` dalam JSON telemetri.
+
+6. **Ketiadaan Jalur *Encoder*:** Skematik PCB tidak memiliki konektor atau pin untuk sinyal *encoder*. Pin ESP32 yang masih bebas hanya GPIO19 (`J3`), GPIO21 (`J13`), serta GPIO1 dan GPIO3 (UART0); pin input-only (GPIO34, 35, 36, 39) tidak dihubungkan ke header. Jumlah ini tidak cukup untuk empat *encoder* kuadratur. Firmware v0.2 karenanya berjalan *open-loop* (PWM) dan menyediakan modul *encoder* serta PID roda yang nonaktif sampai pin, CPR, dan RPM maksimum ditetapkan di `config.h`.
+7. **Pin *Strapping* dan `STBY` Tanpa *Pull-Down*:** Skematik tidak menunjukkan *pull-down* pada `L_STBY` (GPIO27) dan `R_STBY` (GPIO4), sehingga kondisi `STBY` saat ESP32 reset/boot bergantung pada firmware dan kondisi pin. Firmware menurunkan kedua `STBY` ke LOW sebagai instruksi pertama `setup()`, tetapi ini belum melindungi periode *bootloader*. Pengujian dengan roda terangkat wajib membuktikan roda tidak berputar saat reset dan *boot*; bila berputar, tambahkan *pull-down* fisik. GPIO12 (`RL IN2`) adalah pin *strapping* tegangan flash (MTDI): bila terbaca HIGH saat *boot*, ESP32 dapat gagal *boot*, sehingga perlu diuji pada unit fisik.
+8. **Lokasi CMPS12:** PRD menetapkan CMPS12 pada `SDA: GPIO32`, `SCL: GPIO18` (slot sensor PCB). Robot lama memakai `SCL: GPIO21`. Verifikasi pengkabelan fisik sebelum uji; konstanta `I2C_SCL` ada di `config.h`.
 
 ---
 
@@ -160,6 +187,18 @@ Untuk menjaga determinisme waktu nyata pada ESP32 *dual-core*:
 1. **Core 1 (Control Task, Prioritas Tinggi):** Menjalankan pembacaan *encoder*, pembacaan I2C CMPS12, fusi sensor, *path following*, kinematika, kontrol kecepatan roda, serta pemeriksaan *watchdog* keselamatan pada laju periodik tetap (20 sampai 50 Hz) tanpa pernah menunggu operasi jaringan.
 2. **Core 0 (Comms & GNSS Task, Prioritas Menengah/Rendah):** Menjalankan koneksi Wi-Fi STA ke *hotspot smartphone*, klien MQTT (menerima `cmd/*` dan `heartbeat`, mengirim `telemetry` 10 Hz dan `status`), serta pembacaan buffer UART GPS J10. Pertukaran data antar *core* menggunakan struktur data terlindungi (*mutex* atau *FreeRTOS queue*).
 
+### 4.7 Cakupan Implementasi Firmware v0.2
+
+| Tahap PRD | Status pada firmware | Keterangan |
+| :--- | :--- | :--- |
+| Tahap 1: *boot safety* dan CMPS12 | Terimplementasi, belum diuji di unit fisik | `STBY` LOW paling awal, CMPS12 dengan pemulihan bus I2C, gerbang uji tetap di Bab 3. |
+| Tahap 2: GPS `GY-GPS6MU2` pada J10 | Terimplementasi, belum diuji di unit fisik | UART2 pada GPIO22/23, konfigurasi UBX 5 Hz 38400 bps dengan fallback NMEA 9600 bps 1 Hz, parser GGA/GSA, `SET_HOME` dengan rata-rata 5 fix, proyeksi `LOCAL_EN`, gerbang HDOP dan loncatan. Posisi lokal berasal dari GPS yang diperhalus (belum digabung odometry). |
+| Tahap 3: kontrol roda *closed-loop* | Kerangka nonaktif | Modul *encoder* dan PID roda ada di firmware, tetapi `ENCODER_ENABLED = false` karena PCB tidak punya jalur *encoder*. Mode berjalan: PWM *open-loop* dengan pembatas laju dan batas PWM. |
+| Tahap 4: MQTT dan backend | Terimplementasi, belum diuji dengan Mosquitto | Seluruh topik Bab 5.1 termasuk `robot/cmd/manual`, LWT, *state machine*, *watchdog* 3 detik dan 500 ms. |
+| Tahap 5: navigasi lapangan | Belum | *Path following* belum ada; `START` ditolak dengan `NAV_NOT_AVAILABLE`. Posisi dan jejak robot sudah dapat dipantau lewat telemetri. |
+
+Kendali dilakukan dari Backend; kontrol manual dari Smartphone memakai `robot/cmd/manual`. Pengendali PS4 pada robot lama tidak dipakai lagi.
+
 ---
 
 ## 5. Interface Contract (Sinkron dengan Track Backend/IoT)
@@ -174,7 +213,8 @@ ESP32 terhubung sebagai klien ke Eclipse Mosquitto Broker pada Laptop (port TCP 
 | `robot/status` | ESP32 -> Backend | 1 | `Retained = true`, `LWT` | Saat konek, putus, atau ganti state | Status koneksi dan state misi terkini robot. |
 | `robot/telemetry` | ESP32 -> Backend | 0 | `Retained = false` | Periodik 10 Hz (setiap 100 ms) | Paket data sensor, estimasi posisi, kontrol, dan error. |
 | `robot/cmd/route` | Backend -> ESP32 | 1 | `Retained = false` | Saat operator unggah rute | Mengirimkan daftar *waypoint* rute misi dalam JSON. |
-| `robot/cmd/mission` | Backend -> ESP32 | 1 | `Retained = false` | Saat ada aksi operator | Perintah misi (`SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`, `ESTOP`). |
+| `robot/cmd/mission` | Backend -> ESP32 | 1 | `Retained = false` | Saat ada aksi operator | Perintah misi (`SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`, `ESTOP`, `RESET`). |
+| `robot/cmd/manual` | Backend -> ESP32 | 0 | `Retained = false` | Berkala 10 sampai 20 Hz selama joystick aktif | Perintah kecepatan bodi untuk mode uji manual (kalibrasi, uji roda, teleoperasi dari Smartphone). |
 | `robot/ack` | ESP32 -> Backend | 1 | `Retained = false` | Setelah menerima `cmd/*` | Konfirmasi penerimaan atau penolakan perintah berdasarkan `cmd_id`. |
 | `robot/heartbeat` | Backend -> ESP32 | 0 | `Retained = false` | Periodik 1 Hz (setiap 1000 ms) | Sinyal hidup dari Backend untuk *watchdog* koneksi ESP32. |
 
@@ -196,6 +236,8 @@ Saat terhubung ke broker, ESP32 wajib mendaftarkan pesan *Last Will and Testamen
   "origin_lat": -6.914744,
   "origin_lon": 107.609810,
   "fault_code": null,
+  "manual_active": false,
+  "gps_mode": "UBX_5HZ",
   "ts_ms": 145200
 }
 ```
@@ -277,6 +319,36 @@ Urutan indeks larik empat roda pada `target_rpm` dan `meas_rpm` adalah `[FL, FR,
   "ts_unix_ms": 1794678200123
 }
 ```
+
+#### G. `robot/cmd/manual` (Backend -> ESP32, mode uji manual)
+Dipakai operator untuk menggerakkan robot dari joystick Dashboard di Smartphone saat kalibrasi, uji roda, atau teleoperasi. Dikirim berkala (disarankan 10 sampai 20 Hz) selama joystick digeser; QoS 0 karena hanya nilai terbaru yang relevan.
+
+```json
+{
+  "cmd_id": "cmd-20261211-010",
+  "vx": 0.5,
+  "vy": 0.0,
+  "wz": 0.0
+}
+```
+
+1. `vx`, `vy`, `wz` berupa **satuan perintah dinormalisasi `-1.0..1.0`** (bukan m/s), dengan konvensi sumbu PRD: `+vx` maju, `+vy` geser kiri, `+wz` putar berlawanan jarum jam. ESP32 membatasi nilai di luar rentang dan menerapkan batas PWM keselamatannya sendiri.
+2. Paket dengan ketiga nilai nol langsung menghentikan robot. Tanpa paket baru selama **500 ms** ESP32 menolkan perintah dan menonaktifkan driver (*command watchdog*).
+3. Perintah manual hanya diterima pada state `IDLE`, `ROUTE_LOADED`, `COMPLETED`, dan `STOPPED`. Pada state lain (`RUNNING`, `PAUSED`, `PAUSED_COMMS_LOSS`, `ESTOP`, `FAULT`) ESP32 menolak lewat `robot/ack` (`accepted: false`, `reason: "INVALID_STATE"`, dibatasi satu ack per detik).
+4. ESP32 hanya mengirim `robot/ack` untuk paket manual pertama setelah robot diam (`accepted: true`) dan untuk penolakan; paket berkala berikutnya tidak di-ack.
+5. Saat bergerak lurus tanpa perintah putar, ESP32 menahan arah dengan PD *heading-hold* dari CMPS12. Status `manual_active` pada `robot/status` bernilai `true` selama mode manual berjalan.
+
+#### Catatan Kontrak v0.2
+1. **Aksi `RESET`:** `robot/cmd/mission` menerima `RESET` untuk keluar dari `ESTOP`, `FAULT`, `COMPLETED`, `STOPPED`, atau `ROUTE_LOADED` menuju `IDLE` (rute dihapus). `ESTOP` hanya dapat di-reset setelah E-STOP fisik dilepas.
+2. **Alasan penolakan `robot/ack`:** `GPS_NO_FIX`, `GPS_HDOP_HIGH`, `GPS_UNSTABLE`, `ORIGIN_NOT_SET`, `CMPS12_NOT_READY`, `NAV_NOT_AVAILABLE`, `NO_ROUTE`, `INVALID_STATE`, `ROUTE_INVALID`, `COMMS_LOST`, `UNKNOWN_ACTION`, `BAD_JSON`, `BAD_PAYLOAD`, `PAYLOAD_TOO_LARGE`, `BUSY`.
+3. **Field opsional `null`:** `lat`, `lon`, dan `hdop` bernilai `null` selama `fix_type < 2` atau data GPS basi (tanpa kalimat GGA baru lebih dari 2 detik); `east_m` dan `north_m` bernilai `null` sampai `SET_HOME` berhasil dan ada fix yang lolos gerbang kualitas. Selama *encoder* belum terpasang, `meas_vx`, `meas_vy`, `meas_wz`, `target_rpm`, `meas_rpm` bernilai `null`, dan `cross_track_error_m` bernilai `null` sampai *path following* tersedia. `heading_deg` juga `null` bila CMPS12 tidak siap, serta `battery_v` dan `motor_current_a` selalu `null`. Backend wajib menerima `null` pada seluruh field tersebut.
+4. **Satuan `target_vx`, `target_vy`, `target_wz`:** selama `r`, `lx`, `ly` belum diukur, ketiganya berupa satuan perintah `-1..1` sehingga sama dengan nilai pada `robot/cmd/manual`. Setelah kinematika terkalibrasi, satuannya menjadi m/s dan rad/s sesuai Bab 4.
+5. **Field baru `manual_active`** (boolean) pada `robot/status`.
+6. **Field baru `gps_mode`** (string) pada `robot/status`: `UBX_5HZ` (konfigurasi UBX berhasil, 38400 bps, 5 Hz), `NMEA_1HZ` (fallback 9600 bps, 1 Hz sesuai PRD Kontrol 2.2), atau `OFF` (belum dikonfigurasi). `robot/status` juga diterbitkan ulang setiap 5 detik karena kualitas GPS berubah-ubah.
+7. **`SET_HOME`:** ESP32 merata-ratakan 5 fix terakhir yang lolos gerbang (`hdop <= 3.0`, semuanya dalam 6 detik terakhir, simpangan terhadap rata-rata <= 3 m). Alasan penolakan: `GPS_NO_FIX` (`fix_type < 2` atau basi), `GPS_HDOP_HIGH`, `GPS_UNSTABLE` (sampel belum cukup atau menyebar). Setelah diterima, `origin_lat`/`origin_lon` pada `robot/status` terisi.
+8. **`START` pada firmware v0.2:** *path following* belum tersedia, sehingga `START` yang lolos seluruh prasyarat (`ORIGIN_NOT_SET`, `CMPS12_NOT_READY`, `GPS_NO_FIX`) ditolak dengan `NAV_NOT_AVAILABLE`.
+
+---
 
 ### 5.3 State Machine Misi dan Aturan Keselamatan
 
