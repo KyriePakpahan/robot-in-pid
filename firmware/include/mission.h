@@ -26,6 +26,8 @@ void missionTick(bool linkOk, bool cmpsReady);   // watchdog komunikasi dan sens
 bool missionManualAllowed();         // manual hanya di luar misi otonom, ESTOP, dan FAULT
 bool missionRouteLoaded();
 const char *missionRouteId();
+const Route &missionRoute();
+void missionComplete();
 bool missionOriginSet();
 void missionOrigin(double &lat, double &lon);
 uint32_t missionOriginVersion();     // naik setiap SET_HOME berhasil

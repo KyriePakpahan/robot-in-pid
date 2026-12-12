@@ -9,6 +9,7 @@
 #include "localization.h"
 #include "mission.h"
 #include "motors.h"
+#include "path_follower.h"
 #include "pid.h"
 
 // ---- Keadaan mode manual ----
@@ -95,8 +96,13 @@ static void handleCommand(const Command &c, uint32_t now) {
     case Command::MISSION: {
       GpsData g = gpsRead();
       MissionInputs in = {linkOk(now), compassReady(), g.fixType, {false, "GPS_NO_FIX", 0, 0}};
-      if (c.action == MissionAction::SET_HOME) in.home = gpsHomeFix();
+      if (c.action == MissionAction::SET_HOME && cfg::REQUIRE_GPS_FOR_PATH) in.home = gpsHomeFix();
       MissionResult r = missionHandleAction(c.action, in);
+      if (r.accepted && c.action == MissionAction::START) {
+        pathFollowerStart(missionRoute(), false);
+      } else if (r.accepted && c.action == MissionAction::RESUME) {
+        pathFollowerStart(missionRoute(), true);
+      }
       postAck(c.cmdId, r.accepted, r.reason);
       break;
     }
@@ -138,9 +144,21 @@ static void updateStatus(uint32_t now, float dt) {
   snap.lon = g.lon;
   strncpy(snap.gpsMode, gpsModeName(gpsMode()), sizeof(snap.gpsMode) - 1);
   LocalPose p = localizationPose(now);
-  snap.poseValid = p.valid;
-  snap.east_m = p.east_m;
-  snap.north_m = p.north_m;
+  if (!cfg::REQUIRE_GPS_FOR_PATH && pathFollowerPoseValid()) {
+    snap.poseValid = true;
+    snap.east_m = pathFollowerEast();
+    snap.north_m = pathFollowerNorth();
+    snap.waypointId = pathFollowerWaypointId();
+    snap.cteValid = true;
+    snap.cte_m = pathFollowerCte();
+  } else {
+    snap.poseValid = p.valid;
+    snap.east_m = p.east_m;
+    snap.north_m = p.north_m;
+    snap.waypointId = 0;
+    snap.cteValid = false;
+    snap.cte_m = 0.0f;
+  }
   snap.manualActive = manualActive;
   strncpy(snap.faultCode, missionFaultCode(), sizeof(snap.faultCode) - 1);
 
@@ -184,6 +202,7 @@ void controlStep() {
     double oLat, oLon;
     missionOrigin(oLat, oLon);
     localizationSetOrigin(oLat, oLon);
+    pathFollowerReset(compassHeading());
   }
   localizationUpdate(gpsRead(), now);
 
@@ -205,7 +224,15 @@ void controlStep() {
 
   // Target kecepatan bodi.
   BodyCmd target = {0, 0, 0};
-  if (manualActive) {
+  if (missionState() == MissionState::RUNNING) {
+    PathStepResult step = pathFollowerStep(missionRoute(), compassHeading(), dt);
+    if (step.completed) {
+      missionComplete();
+      haltAll();
+    } else {
+      target = step.cmd;
+    }
+  } else if (manualActive) {
     target = manualTarget;
     bool translating = fabsf(target.vx) > cfg::HOLD_TRANSLATE_MIN || fabsf(target.vy) > cfg::HOLD_TRANSLATE_MIN;
     bool rotating = fabsf(target.wz) > cfg::HOLD_ROTATE_MAX;
@@ -214,6 +241,9 @@ void controlStep() {
   }
 
   BodyCmd cmd = slewLimit(target, dt);
+  if (!cfg::REQUIRE_GPS_FOR_PATH && missionState() == MissionState::RUNNING) {
+    pathFollowerIntegrate(cmd, compassHeading(), dt);
+  }
   float u[cfg::WHEEL_COUNT];
   mecanumMix(cmd, u);
 
@@ -232,8 +262,19 @@ void controlStep() {
     motorsDriveNormalized(u);
   }
 
-  snap.targetVx = cmd.vx;
-  snap.targetVy = cmd.vy;
-  snap.targetWz = cmd.wz;
+  if (!cfg::REQUIRE_GPS_FOR_PATH) {
+    snap.targetVx = target.vx * cfg::OPENLOOP_MAX_SPEED_MPS;
+    snap.targetVy = target.vy * cfg::OPENLOOP_MAX_SPEED_MPS;
+    snap.targetWz = target.wz;
+    snap.measVelValid = true;
+    snap.measVx = cmd.vx * cfg::OPENLOOP_MAX_SPEED_MPS;
+    snap.measVy = cmd.vy * cfg::OPENLOOP_MAX_SPEED_MPS;
+    snap.measWz = cmd.wz;
+  } else {
+    snap.targetVx = cmd.vx;
+    snap.targetVy = cmd.vy;
+    snap.targetWz = cmd.wz;
+    snap.measVelValid = false;
+  }
   updateStatus(now, dt);
 }

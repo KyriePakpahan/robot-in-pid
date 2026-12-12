@@ -58,12 +58,17 @@ struct Snapshot {
   double lat, lon;
   bool poseValid;                         // east/north valid
   float east_m, north_m;
+  int   waypointId;
+  bool  cteValid;
+  float cte_m;
   double originLat, originLon;
   char gpsMode[12];
   bool manualActive;
   char faultCode[24];
   float heading_deg, yawRate_dps;
-  float targetVx, targetVy, targetWz;     // satuan perintah -1..1 selama r, lx, ly belum diukur
+  float targetVx, targetVy, targetWz;
+  bool  measVelValid;
+  float measVx, measVy, measWz;
   bool  rpmValid;
   float targetRpm[cfg::WHEEL_COUNT];
   float measRpm[cfg::WHEEL_COUNT];

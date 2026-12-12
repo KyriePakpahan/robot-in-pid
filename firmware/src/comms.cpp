@@ -48,7 +48,7 @@ static void publishTelemetry(const Snapshot &s) {
   d["ts_ms"] = millis();
   d["seq"] = telemetrySeq++;
   d["mission_state"] = missionStateName(s.state);
-  d["waypoint_id"] = 0;
+  d["waypoint_id"] = s.waypointId;
   // Tanpa fix, posisi null (bukan angka buatan).
   if (s.gpsPosValid) { d["lat"] = s.lat; d["lon"] = s.lon; d["hdop"] = s.gpsHdop; }
   else { d["lat"] = nullptr; d["lon"] = nullptr; d["hdop"] = nullptr; }
@@ -58,13 +58,11 @@ static void publishTelemetry(const Snapshot &s) {
   else { d["east_m"] = nullptr; d["north_m"] = nullptr; }
   if (s.cmpsReady) d["heading_deg"] = s.heading_deg; else d["heading_deg"] = nullptr;
   d["yaw_rate_dps"] = s.yawRate_dps;
-  // Satuan perintah -1..1 selama r, lx, ly belum diukur.
   d["target_vx"] = s.targetVx;
   d["target_vy"] = s.targetVy;
   d["target_wz"] = s.targetWz;
-  d["meas_vx"] = nullptr;
-  d["meas_vy"] = nullptr;
-  d["meas_wz"] = nullptr;
+  if (s.measVelValid) { d["meas_vx"] = s.measVx; d["meas_vy"] = s.measVy; d["meas_wz"] = s.measWz; }
+  else { d["meas_vx"] = nullptr; d["meas_vy"] = nullptr; d["meas_wz"] = nullptr; }
   if (s.rpmValid) {
     JsonArray t = d["target_rpm"].to<JsonArray>();
     JsonArray m = d["meas_rpm"].to<JsonArray>();
@@ -73,7 +71,7 @@ static void publishTelemetry(const Snapshot &s) {
     d["target_rpm"] = nullptr;
     d["meas_rpm"] = nullptr;
   }
-  d["cross_track_error_m"] = nullptr;
+  if (s.cteValid) d["cross_track_error_m"] = s.cte_m; else d["cross_track_error_m"] = nullptr;
   d["battery_v"] = nullptr;
   d["motor_current_a"] = nullptr;
   publish(cfg::TOPIC_TELEMETRY, d, 0, false);

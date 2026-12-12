@@ -50,9 +50,15 @@ MissionResult missionHandleAction(MissionAction a, const MissionInputs &in) {
 
     case MissionAction::SET_HOME:
       if (!isIn(state, {S::IDLE, S::ROUTE_LOADED, S::COMPLETED, S::STOPPED})) return no("INVALID_STATE");
-      if (!in.home.ok) return no(in.home.reason);
-      originLat = in.home.lat;
-      originLon = in.home.lon;
+      if (cfg::REQUIRE_GPS_FOR_PATH) {
+        if (!in.home.ok) return no(in.home.reason);
+        originLat = in.home.lat;
+        originLon = in.home.lon;
+      } else {
+        if (!in.cmpsReady) return no("CMPS12_NOT_READY");
+        originLat = 0.0;
+        originLon = 0.0;
+      }
       originSet = true;
       originVersion++;
       return ok();
@@ -62,7 +68,7 @@ MissionResult missionHandleAction(MissionAction a, const MissionInputs &in) {
       if (state != S::ROUTE_LOADED) return no("INVALID_STATE");
       if (!originSet) return no("ORIGIN_NOT_SET");
       if (!in.cmpsReady) return no("CMPS12_NOT_READY");
-      if (in.gpsFix < 2) return no("GPS_NO_FIX");
+      if (cfg::REQUIRE_GPS_FOR_PATH && in.gpsFix < 2) return no("GPS_NO_FIX");
       if (!cfg::PATH_FOLLOWING_ENABLED) return no("NAV_NOT_AVAILABLE");
       state = S::RUNNING;
       return ok();
@@ -108,6 +114,10 @@ bool missionManualAllowed() {
 
 bool missionRouteLoaded() { return routeLoaded; }
 const char *missionRouteId() { return routeLoaded ? route.id : ""; }
+const Route &missionRoute() { return route; }
+void missionComplete() {
+  if (state == MissionState::RUNNING) state = MissionState::COMPLETED;
+}
 bool missionOriginSet() { return originSet; }
 void missionOrigin(double &lat, double &lon) { lat = originLat; lon = originLon; }
 uint32_t missionOriginVersion() { return originVersion; }

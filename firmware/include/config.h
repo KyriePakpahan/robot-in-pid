@@ -86,8 +86,15 @@ constexpr uint32_t HOME_WINDOW_UBX_MS = 6000;     // 5 sampel pada 5 Hz (~1 s)
 constexpr uint32_t HOME_WINDOW_NMEA_MS = 12000;   // 5 sampel pada fallback 1 Hz (~5 s + toleransi HDOP)
 constexpr float    HOME_MAX_SPREAD_M = 3.0f;      // simpangan maksimum sampel terhadap rata-rata
 
-// Navigasi otonom (path following) belum diimplementasikan: START ditolak selama false.
-constexpr bool PATH_FOLLOWING_ENABLED = true;
+// Navigasi otonom (path following):
+// REQUIRE_GPS_FOR_PATH = false -> jalan mengikuti rute LOCAL_EN memakai dead reckoning + CMPS12
+// tanpa perlu sinyal GPS; ubah ke true saat pengujian lapangan berbasis GPS.
+constexpr bool  REQUIRE_GPS_FOR_PATH = false;
+constexpr bool  PATH_FOLLOWING_ENABLED = true;
+constexpr float OPENLOOP_MAX_SPEED_MPS = 0.80f;   // kecepatan fisik pada perintah 1.0 (kalibrasi di lantai)
+constexpr float OPENLOOP_MIN_SPEED_MPS = 0.18f;   // kecepatan minimum saat mendekati waypoint akhir
+constexpr float WAYPOINT_RADIUS_M = 0.20f;        // radius perpindahan ke waypoint berikutnya (m)
+constexpr float PATH_SLOWDOWN_DIST_M = 0.60f;     // jarak mulai perlambatan di waypoint terakhir (m)
 
 // ---- Siklus kontrol dan pembatas dinamika ----
 constexpr uint32_t CONTROL_PERIOD_MS = 20;        // 50 Hz
