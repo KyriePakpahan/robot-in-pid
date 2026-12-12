@@ -64,8 +64,10 @@ constexpr int      GPS_RX_PIN = 23;
 constexpr uint32_t GPS_BAUD_DEFAULT = 9600;       // bawaan NEO-7M dan baud fallback NMEA 1 Hz
 constexpr uint32_t GPS_BAUD_FAST = 38400;         // baud setelah konfigurasi UBX
 constexpr uint16_t GPS_RATE_MS = 200;             // 5 Hz
-constexpr uint32_t GPS_ACK_TIMEOUT_MS = 300;
+constexpr uint32_t GPS_BOOT_DELAY_MS = 800;       // jeda cold-boot NEO-7M sebelum probe UBX
+constexpr uint32_t GPS_ACK_TIMEOUT_MS = 700;      // cukup panjang saat NMEA 9600 bps sedang aktif
 constexpr uint32_t GPS_STALE_MS = 2000;           // tanpa GGA baru selama ini: fix dianggap hilang
+constexpr uint32_t GPS_NO_DATA_MS = 5000;         // tanpa kalimat NMEA selama ini: mode turun ke OFF
 constexpr uint32_t GPS_LOG_PERIOD_MS = 5000;      // log status GPS ke serial monitor; 0 = mati
 constexpr int      GPS_TASK_STACK = 4096;
 constexpr int      GPS_TASK_CORE = 0;
@@ -80,7 +82,8 @@ constexpr float GPS_ALPHA_MIN = 0.05f;
 
 // SET_HOME: rata-rata sejumlah fix terakhir yang lolos gerbang.
 constexpr int      HOME_SAMPLES = 5;
-constexpr uint32_t HOME_WINDOW_MS = 6000;
+constexpr uint32_t HOME_WINDOW_UBX_MS = 6000;     // 5 sampel pada 5 Hz (~1 s)
+constexpr uint32_t HOME_WINDOW_NMEA_MS = 12000;   // 5 sampel pada fallback 1 Hz (~5 s + toleransi HDOP)
 constexpr float    HOME_MAX_SPREAD_M = 3.0f;      // simpangan maksimum sampel terhadap rata-rata
 
 // Navigasi otonom (path following) belum diimplementasikan: START ditolak selama false.

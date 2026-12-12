@@ -10,6 +10,9 @@ static GpsData data = {0, 0, 99.9f, 0, 0, 0, 0};
 static GpsMode mode = GpsMode::OFF;
 static int gsaFix = 0;
 static uint32_t gsaMs = 0;
+static uint32_t rxBytesTotal = 0;
+static uint32_t nmeaSentenceTotal = 0;
+static uint32_t lastNmeaMs = 0;
 
 // Fix terbaru yang lolos gerbang kualitas, untuk rata-rata SET_HOME.
 struct Sample { double lat, lon; uint32_t ms; };
@@ -60,9 +63,10 @@ static void openUart(uint32_t baud) {
 static bool setRate(uint16_t ms) {
   uint8_t msg[16];
   size_t n = ubxCfgRate(ms, msg);
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 3; i++) {
     sendUbx(msg, n);
     if (waitAck(UBX_CLS_CFG, UBX_CFG_RATE, cfg::GPS_ACK_TIMEOUT_MS)) return true;
+    vTaskDelay(pdMS_TO_TICKS(50));
   }
   return false;
 }
@@ -84,6 +88,9 @@ static void nmeaOnlyGgaGsa() {
 
 // PRD 2.2: UBX 5 Hz + baud tinggi, atau fallback NMEA 9600 bps 1 Hz tanpa menghentikan sistem.
 static void configureModule() {
+  // Beri waktu cold-boot NEO-7M selesai sebelum mengirim perintah UBX.
+  vTaskDelay(pdMS_TO_TICKS(cfg::GPS_BOOT_DELAY_MS));
+
   // Modul bisa sudah berada di baud cepat bila ESP32 di-reset tanpa memutus daya GPS.
   if (probe(cfg::GPS_BAUD_FAST, cfg::GPS_RATE_MS)) {
     nmeaOnlyGgaGsa();
@@ -93,7 +100,7 @@ static void configureModule() {
   if (probe(cfg::GPS_BAUD_DEFAULT, cfg::GPS_RATE_MS)) {
     uint8_t msg[32];
     sendUbx(msg, ubxCfgPrtUart1(cfg::GPS_BAUD_FAST, msg));
-    vTaskDelay(pdMS_TO_TICKS(100));
+    vTaskDelay(pdMS_TO_TICKS(150));
     if (probe(cfg::GPS_BAUD_FAST, cfg::GPS_RATE_MS)) {
       nmeaOnlyGgaGsa();
       mode = GpsMode::UBX_5HZ;
@@ -106,9 +113,9 @@ static void configureModule() {
       return;
     }
   }
-  Serial.println("GPS: tidak ada ACK UBX, fallback NMEA 9600 bps 1 Hz");
+  Serial.println("GPS: tidak ada ACK UBX, menunggu kalimat NMEA pada 9600 bps");
   openUart(cfg::GPS_BAUD_DEFAULT);
-  mode = GpsMode::NMEA_1HZ;
+  mode = GpsMode::OFF;   // naik ke NMEA_1HZ otomatis begitu kalimat NMEA valid masuk
 }
 
 // ---------- Pembacaan NMEA ----------
@@ -124,14 +131,22 @@ static void onSentence(const char *line, uint32_t now) {
   NmeaResult r;
   if (!nmeaParse(line, r)) return;
 
+  nmeaSentenceTotal++;
+  lastNmeaMs = now;
+  if (mode == GpsMode::OFF) mode = GpsMode::NMEA_1HZ;
+
   xSemaphoreTake(mtx, portMAX_DELAY);
   if (r.kind == NmeaResult::GSA) {
-    gsaFix = r.gsaFixType;
-    gsaMs = now;
+    // Hindari GSA konstelasi kosong (fix=1) menimpa GSA 2D/3D yang masih segar.
+    bool gsaFresh = gsaMs != 0 && now - gsaMs < cfg::GPS_STALE_MS;
+    if (r.gsaFixType >= 2 || !gsaFresh) {
+      gsaFix = r.gsaFixType;
+      gsaMs = now;
+    }
   } else if (r.kind == NmeaResult::GGA) {
     bool gsaFresh = gsaMs != 0 && now - gsaMs < cfg::GPS_STALE_MS;
-    int fix = 0;
-    if (r.ggaFix) fix = gsaFresh ? (gsaFix >= 2 ? gsaFix : 0) : 2;   // tanpa GSA, asumsikan 2D
+    // Jika GGA sudah menyatakan fix valid, jangan dinolkan oleh GSA < 2.
+    int fix = r.ggaFix ? ((gsaFresh && gsaFix >= 2) ? gsaFix : 2) : 0;
     data.fixType = fix;
     data.sats = r.sats;
     data.hdop = r.hdop;
@@ -153,11 +168,18 @@ static void onSentence(const char *line, uint32_t now) {
 // Satu baris status berkala agar kondisi GPS terlihat di serial monitor tanpa MQTT.
 static void logStatus() {
   GpsData d = gpsRead();
-  if (d.fixType >= 2)
-    Serial.printf("GPS: FIX %s sat=%d HDOP=%.1f lat=%.6f lon=%.6f\n",
-                  d.fixType == 3 ? "3D" : "2D", d.sats, d.hdop, d.lat, d.lon);
-  else
-    Serial.printf("GPS: belum fix sat=%d\n", d.sats);
+  if (rxBytesTotal == 0) {
+    Serial.println("GPS: 0 byte di UART2 (cek kabel TX/RX J10 GPIO22/23 & daya 5V)");
+  } else if (nmeaSentenceTotal == 0) {
+    Serial.printf("GPS: %lu byte masuk tapi belum ada kalimat NMEA valid (cek baud/wiring)\n",
+                  (unsigned long)rxBytesTotal);
+  } else if (d.fixType >= 2) {
+    Serial.printf("GPS: FIX %s mode=%s sat=%d HDOP=%.1f lat=%.6f lon=%.6f\n",
+                  d.fixType == 3 ? "3D" : "2D", gpsModeName(mode), d.sats, d.hdop, d.lat, d.lon);
+  } else {
+    Serial.printf("GPS: belum fix mode=%s sat=%d (NMEA=%lu)\n",
+                  gpsModeName(mode), d.sats, (unsigned long)nmeaSentenceTotal);
+  }
 }
 
 static void gpsTask(void *) {
@@ -169,11 +191,16 @@ static void gpsTask(void *) {
   size_t len = 0;
   uint32_t lastLogMs = millis();
   for (;;) {
-    if (cfg::GPS_LOG_PERIOD_MS && millis() - lastLogMs >= cfg::GPS_LOG_PERIOD_MS) {
-      lastLogMs = millis();
+    uint32_t now = millis();
+    if (mode != GpsMode::OFF && lastNmeaMs != 0 && now - lastNmeaMs > cfg::GPS_NO_DATA_MS) {
+      mode = GpsMode::OFF;   // sinyal UART GPS terputus
+    }
+    if (cfg::GPS_LOG_PERIOD_MS && now - lastLogMs >= cfg::GPS_LOG_PERIOD_MS) {
+      lastLogMs = now;
       logStatus();
     }
     while (uart.available()) {
+      rxBytesTotal++;
       char c = (char)uart.read();
       if (c == '$') len = 0;                       // awal kalimat baru
       if (c == '\n' || c == '\r') {
@@ -224,9 +251,11 @@ HomeFix gpsHomeFix() {
   xSemaphoreGive(mtx);
   if (n < cfg::HOME_SAMPLES) return {false, "GPS_UNSTABLE", 0, 0};   // belum cukup sampel
 
+  const uint32_t windowMs =
+      (mode == GpsMode::UBX_5HZ) ? cfg::HOME_WINDOW_UBX_MS : cfg::HOME_WINDOW_NMEA_MS;
   double lat = 0, lon = 0;
   for (int i = 0; i < n; i++) {
-    if (now - s[i].ms > cfg::HOME_WINDOW_MS) return {false, "GPS_UNSTABLE", 0, 0};
+    if (now - s[i].ms > windowMs) return {false, "GPS_UNSTABLE", 0, 0};
     lat += s[i].lat;
     lon += s[i].lon;
   }

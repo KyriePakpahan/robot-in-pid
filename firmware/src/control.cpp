@@ -115,8 +115,10 @@ static void handleCommand(const Command &c, uint32_t now) {
 static void updateStatus(uint32_t now, float dt) {
   MissionState prevState = snap.state;
   bool prevRoute = snap.routeLoaded, prevCmps = snap.cmpsReady, prevManual = snap.manualActive;
-  int prevFix = snap.gpsFix;
+  int prevFix = snap.gpsFix, prevSats = snap.gpsSats;
   bool prevOrigin = snap.originSet;
+  char prevMode[sizeof(snap.gpsMode)];
+  memcpy(prevMode, snap.gpsMode, sizeof(prevMode));
   char prevFault[sizeof(snap.faultCode)];
   memcpy(prevFault, snap.faultCode, sizeof(prevFault));
 
@@ -150,7 +152,8 @@ static void updateStatus(uint32_t now, float dt) {
 
   if (snap.state != prevState || snap.routeLoaded != prevRoute || snap.cmpsReady != prevCmps ||
       snap.manualActive != prevManual || strcmp(snap.faultCode, prevFault) != 0 ||
-      snap.gpsFix != prevFix || snap.originSet != prevOrigin)
+      snap.gpsFix != prevFix || snap.gpsSats != prevSats ||
+      strcmp(snap.gpsMode, prevMode) != 0 || snap.originSet != prevOrigin)
     snap.statusVersion++;
   busPublishSnapshot(snap);
 }
