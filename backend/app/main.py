@@ -4,26 +4,28 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 import uuid
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.config import get_settings
 from app.database import Database
 from app.mqtt_bridge import MqttBridge
 from app.recorder import TelemetryRecorder
+from app.route_importer import parse_route_file, resolve_waypoints_to_local_en
 from app.schemas import (
     MissionCommand,
     MissionCommandRequest,
     RouteCommand,
     RouteCreateRequest,
     Waypoint,
+    GeoWaypoint,
     WsEnvelope,
 )
 from app.ws_manager import WebSocketManager
@@ -101,6 +103,23 @@ async def list_routes() -> list[dict[str, Any]]:
 async def create_route(payload: RouteCreateRequest) -> dict[str, Any]:
     return await db.create_route(payload)
 
+@app.post("/api/routes/import", status_code=201)
+async def import_route(
+    file: UploadFile = File(...),
+    name: Optional[str] = Form(default=None),
+) -> dict[str, Any]:
+    raw_bytes = await file.read()
+    try:
+        route_req = parse_route_file(
+            filename=file.filename or "route.json",
+            raw_bytes=raw_bytes,
+            route_name=name,
+        )
+    except (ValueError, KeyError, ValidationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return await db.create_route(route_req)
+
 
 @app.delete("/api/routes/{route_id}")
 async def delete_route(route_id: str) -> dict[str, Any]:
@@ -123,11 +142,19 @@ async def upload_route(payload: UploadRouteRequest) -> dict[str, Any]:
     if route is None:
         raise HTTPException(status_code=404, detail="Route not found.")
 
+    try:
+        waypoints = resolve_waypoints_to_local_en(
+            route, mqtt_bridge.origin_lat, mqtt_bridge.origin_lon
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     cmd = RouteCommand(
         cmd_id=f"cmd-{uuid.uuid4().hex[:8]}",
         route_id=route["id"],
-        waypoints=[Waypoint(**wp) for wp in route["waypoints"]],
+        waypoints=waypoints,
     )
+    
     try:
         ack = await mqtt_bridge.send_route(cmd)
     except ConnectionError as exc:
@@ -160,7 +187,7 @@ async def send_mission_command(payload: MissionCommandRequest) -> dict[str, Any]
         raise HTTPException(status_code=504, detail="Timed out waiting for robot/ack (3s).") from exc
 
     # syncrhonize experiment recording state with robot mission state
-    if action_str == "START" and ack.accepted and exp_id is not None:
+    if action_str == "START" and ack.accepted and exp_id is not None and not recorder.is_recording:
         csv_path, pq_path = recorder.start(exp_id)
         await db.create_experiment(
             route_id=mqtt_bridge.latest_status.active_route_id,
@@ -219,6 +246,63 @@ async def export_experiment(
 
     media_type = "text/csv" if format == "csv" else "application/octet-stream"
     return FileResponse(path=file_path, filename=file_path.name, media_type=media_type)
+
+class ManualRecordingStartRequest(BaseModel):
+    route_id: Optional[str] = None
+
+
+@app.post("/api/recording/start", status_code=201)
+async def start_manual_recording(
+    payload: Optional[ManualRecordingStartRequest] = None,
+) -> dict[str, Any]:
+    if recorder.is_recording:
+        raise HTTPException(status_code=409, detail="Recording is already active.")
+
+    exp_id = f"exp-manual-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+    route_id = (payload.route_id if payload else None) or mqtt_bridge.latest_status.active_route_id
+    csv_path, pq_path = recorder.start(exp_id)
+    exp = await db.create_experiment(
+        route_id=route_id,
+        csv_path=csv_path,
+        parquet_path=pq_path,
+        experiment_id=exp_id,
+    )
+    return exp
+
+
+@app.post("/api/recording/stop")
+async def stop_manual_recording() -> dict[str, Any]:
+    if not recorder.is_recording:
+        raise HTTPException(status_code=409, detail="No active recording session.")
+
+    summary = recorder.stop()
+    if summary["experiment_id"]:
+        await db.finish_experiment(
+            experiment_id=summary["experiment_id"],
+            finish_state="MANUAL_STOP",
+            sample_count=summary["sample_count"],
+            metrics=summary["metrics"],
+        )
+    return summary
+
+
+@app.delete("/api/experiments/{exp_id}")
+async def delete_experiment(exp_id: str) -> dict[str, Any]:
+    if _is_robot_running() or recorder.active_exp_id == exp_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot delete experiment while robot is RUNNING or recording is active.",
+        )
+
+    exp = await db.delete_experiment(exp_id)
+    if exp is None:
+        raise HTTPException(status_code=404, detail="Experiment not found.")
+
+    for key in ("csv_path", "parquet_path"):
+        if exp.get(key):
+            Path(exp[key]).unlink(missing_ok=True)
+
+    return {"deleted": True, "experiment_id": exp_id}
 
 
 # websocket livestream for telemetry, status, and ack messages 

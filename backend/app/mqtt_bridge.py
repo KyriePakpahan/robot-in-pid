@@ -79,7 +79,11 @@ class MqttBridge:
                 ) as client:
                     self._client = client
                     self.broker_connected = True
-                    logger.info(...)
+                    logger.info(
+                        "Connected to MQTT broker %s:%d",
+                        self.settings.mqtt_broker_host,
+                        self.settings.mqtt_broker_port,
+                    )
 
                     await client.subscribe(MqttTopics.STATUS.topic, qos=MqttTopics.STATUS.qos)
                     await client.subscribe(MqttTopics.TELEMETRY.topic, qos=MqttTopics.TELEMETRY.qos)

@@ -82,6 +82,13 @@ class Waypoint(BaseModel):
     target_speed_mps: float = Field(..., gt=0.0)
     target_heading_deg: Optional[float] = None  # None = Tangent-Aligned mode
 
+# geowaypoint in geographic coordinates (lat/lon) WGS84
+class GeoWaypoint(BaseModel):
+    wp_id: int = Field(..., ge=1)
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    target_speed_mps: float = Field(..., gt=0.0)
+    target_heading_deg: Optional[float] = None
 
 class RouteCommand(BaseModel):
     """payload for `robot/cmd/route` (Backend -> ESP32)."""
@@ -112,8 +119,8 @@ class HeartbeatPayload(BaseModel):
 # payload HTTP from backend to dashboard
 class RouteCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
-    coord_frame: Literal["LOCAL_EN"] = "LOCAL_EN"
-    waypoints: list[Waypoint] = Field(..., min_length=1)
+    coord_frame: Literal["LOCAL_EN", "GEO_LATLON"] = "LOCAL_EN"
+    waypoints: list[Waypoint] | list[GeoWaypoint] = Field(..., min_length=1)
 
 
 class MissionCommandRequest(BaseModel):

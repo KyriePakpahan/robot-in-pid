@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS routes (
 
 CREATE TABLE IF NOT EXISTS experiments (
     id TEXT PRIMARY KEY,
-    route_id TEXT NOT NULL,
+    route_id TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT,
     final_state TEXT,
@@ -53,7 +53,7 @@ class Database:
     async def create_route(self, payload: RouteCreateRequest) -> str:
         route_id = f"route_{uuid.uuid4().hex[:8]}"
         created_at = _utc_now_iso()    
-        waypoints_json = json.dumps([wp.dict() for wp in payload.waypoints])
+        waypoints_json = json.dumps([wp.model_dump() for wp in payload.waypoints])
 
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute("""INSERT INTO routes (id, name, coord_frame, waypoints_json, created_at)
@@ -109,6 +109,12 @@ class Database:
             "waypoints": json.loads(row["waypoints_json"]),
             "created_at": row["created_at"],
         }
+
+    async def delete_route(self, route_id: str) -> bool:
+        async with aiosqlite.connect(self.db_path) as db:
+            cursor = await db.execute("DELETE FROM routes WHERE id = ?", (route_id,))
+            await db.commit()
+            return cursor.rowcount > 0
     
     async def create_experiment(
                                 self, 
@@ -184,6 +190,16 @@ class Database:
                 "SELECT * FROM experiments WHERE id = ?", (experiment_id,))
             row = await cursor.fetchone()
         return dict(row) if row else None
+
+    async def delete_experiment(self, experiment_id: str) -> Optional[dict[str, Any]]:
+        exp = await self.get_experiment(experiment_id)
+        if exp is None:
+            return None
+
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("DELETE FROM experiments WHERE id = ?", (experiment_id,))
+            await db.commit()
+        return exp
 
 
 

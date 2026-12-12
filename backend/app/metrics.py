@@ -74,15 +74,15 @@ def compute_metrics(df: pd.DataFrame) -> dict[str, Optional[float]]:
 
         rmse_rpm = _safe_float(np.sqrt(np.mean(np.concatenate(sq_errors))))
 
-        return {
-            "rmse_cte_m": rmse_cte_m,
-            "max_cte_m": max_cte_m,
-            "mean_heading_err_deg": mean_heading_err_deg,
-            "mean_speed_mps": mean_speed_mps,
-            "duration_s": duration_s,
-            "rmse_vx_mps": rmse_vx_mps,
-            "rmse_vy_mps": rmse_vy_mps,
-            "rmse_rpm": rmse_rpm,
-        }
+    return {
+        "rmse_cte_m": rmse_cte_m,
+        "max_cte_m": max_cte_m,
+        "mean_heading_err_deg": mean_heading_err_deg,
+        "mean_speed_mps": mean_speed_mps,
+        "duration_s": duration_s,
+        "rmse_vx_mps": rmse_vx_mps,
+        "rmse_vy_mps": rmse_vy_mps,
+        "rmse_rpm": rmse_rpm,
+    }
 
 
