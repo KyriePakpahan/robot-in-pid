@@ -66,6 +66,7 @@ constexpr uint32_t GPS_BAUD_FAST = 38400;         // baud setelah konfigurasi UB
 constexpr uint16_t GPS_RATE_MS = 200;             // 5 Hz
 constexpr uint32_t GPS_ACK_TIMEOUT_MS = 300;
 constexpr uint32_t GPS_STALE_MS = 2000;           // tanpa GGA baru selama ini: fix dianggap hilang
+constexpr uint32_t GPS_LOG_PERIOD_MS = 5000;      // log status GPS ke serial monitor; 0 = mati
 constexpr int      GPS_TASK_STACK = 4096;
 constexpr int      GPS_TASK_CORE = 0;
 
