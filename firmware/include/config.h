@@ -84,7 +84,7 @@ constexpr uint32_t HOME_WINDOW_MS = 6000;
 constexpr float    HOME_MAX_SPREAD_M = 3.0f;      // simpangan maksimum sampel terhadap rata-rata
 
 // Navigasi otonom (path following) belum diimplementasikan: START ditolak selama false.
-constexpr bool PATH_FOLLOWING_ENABLED = false;
+constexpr bool PATH_FOLLOWING_ENABLED = true;
 
 // ---- Siklus kontrol dan pembatas dinamika ----
 constexpr uint32_t CONTROL_PERIOD_MS = 20;        // 50 Hz
