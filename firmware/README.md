@@ -87,6 +87,8 @@ berhenti. Mode manual hanya aktif pada `IDLE`, `ROUTE_LOADED`, `COMPLETED`, dan 
 - Saat boot firmware mencoba 38400 bps, lalu 9600 bps, dan mengirim UBX: matikan kalimat GLL/GSV/VTG/RMC,
   naikkan baud ke 38400, atur 5 Hz. Tanpa ACK UBX, firmware turun ke NMEA 9600 bps 1 Hz dan tetap berjalan
   (lihat `GPS mode:` di serial monitor dan `gps_mode` di `robot/status`).
+- Status GPS dicetak tiap 5 detik di serial monitor (`GPS: FIX ...` atau `GPS: belum fix ...`). Atur lewat
+  `GPS_LOG_PERIOD_MS` di `config.h`, `0` untuk mematikan. Uji modul terpisah ada di `../tools/gps-test`.
 - **`SET_HOME`** merata-ratakan 5 fix terakhir (HDOP <= 3, semua dalam 6 detik, simpangan <= 3 m) dan mengunci
   titik asal. Ditolak dengan `GPS_NO_FIX`, `GPS_HDOP_HIGH`, atau `GPS_UNSTABLE`. Lakukan di area terbuka,
   setelah satelit terkunci (biasanya 1 sampai 2 menit saat cold start).

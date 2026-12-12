@@ -150,6 +150,16 @@ static void onSentence(const char *line, uint32_t now) {
   xSemaphoreGive(mtx);
 }
 
+// Satu baris status berkala agar kondisi GPS terlihat di serial monitor tanpa MQTT.
+static void logStatus() {
+  GpsData d = gpsRead();
+  if (d.fixType >= 2)
+    Serial.printf("GPS: FIX %s sat=%d HDOP=%.1f lat=%.6f lon=%.6f\n",
+                  d.fixType == 3 ? "3D" : "2D", d.sats, d.hdop, d.lat, d.lon);
+  else
+    Serial.printf("GPS: belum fix sat=%d\n", d.sats);
+}
+
 static void gpsTask(void *) {
   configureModule();
   Serial.print("GPS mode: ");
@@ -157,7 +167,12 @@ static void gpsTask(void *) {
 
   char line[128];
   size_t len = 0;
+  uint32_t lastLogMs = millis();
   for (;;) {
+    if (cfg::GPS_LOG_PERIOD_MS && millis() - lastLogMs >= cfg::GPS_LOG_PERIOD_MS) {
+      lastLogMs = millis();
+      logStatus();
+    }
     while (uart.available()) {
       char c = (char)uart.read();
       if (c == '$') len = 0;                       // awal kalimat baru
