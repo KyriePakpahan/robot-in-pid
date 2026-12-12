@@ -21,6 +21,8 @@ from app.mqtt_bridge import MqttBridge
 from app.recorder import TelemetryRecorder
 from app.route_importer import parse_route_file, resolve_waypoints_to_local_en
 from app.schemas import (
+    ManualCommand,
+    ManualCommandRequest,
     MissionCommand,
     MissionCommandRequest,
     RouteCommand,
@@ -207,6 +209,21 @@ async def send_mission_command(payload: MissionCommandRequest) -> dict[str, Any]
             )
 
     return {"cmd_id": cmd.cmd_id, "experiment_id": exp_id, "ack": ack.model_dump(mode="json")}
+
+
+@app.post("/api/missions/manual")
+async def send_manual_command(payload: ManualCommandRequest) -> dict[str, Any]:
+    cmd = ManualCommand(
+        cmd_id=f"man-{uuid.uuid4().hex[:8]}",
+        vx=payload.vx,
+        vy=payload.vy,
+        wz=payload.wz,
+    )
+    try:
+        await mqtt_bridge.send_manual_command(cmd)
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"sent": True, "cmd_id": cmd.cmd_id}
 
 
 # experimental endpoints for telemetry recording and metrics computation 

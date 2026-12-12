@@ -12,6 +12,7 @@ from app.recorder import TelemetryRecorder, latlon_to_local_en
 from app.schemas import (
     ConnState,
     HeartbeatPayload,
+    ManualCommand,
     MissionCommand,
     RobotAck,
     RobotStatus,
@@ -230,5 +231,15 @@ class MqttBridge:
             qos=MqttTopics.CMD_MISSION.qos,
             cmd_id=cmd.cmd_id,
             payload_json=cmd.model_dump_json(),
+        )
+
+    async def send_manual_command(self, cmd: ManualCommand) -> None:
+        if not self.broker_connected or self._client is None:
+            raise ConnectionError("MQTT broker is not connected.")
+        await self._client.publish(
+            MqttTopics.CMD_MANUAL.topic,
+            payload=cmd.model_dump_json(),
+            qos=MqttTopics.CMD_MANUAL.qos,
+            retain=MqttTopics.CMD_MANUAL.retain,
         )
 

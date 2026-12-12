@@ -24,6 +24,7 @@ class MqttTopics:
     TELEMETRY = TopicSpec("robot/telemetry", qos=0, retain=False)
     CMD_ROUTE = TopicSpec("robot/cmd/route", qos=1, retain=False)
     CMD_MISSION = TopicSpec("robot/cmd/mission", qos=1, retain=False)
+    CMD_MANUAL = TopicSpec("robot/cmd/manual", qos=0, retain=False)
     ACK = TopicSpec("robot/ack", qos=1, retain=False)
     HEARTBEAT = TopicSpec("robot/heartbeat", qos=0, retain=False)
 

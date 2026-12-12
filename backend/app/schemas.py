@@ -18,6 +18,7 @@ class MissionState(str, Enum):
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     PAUSED = "PAUSED"
+    PAUSED_COMMS_LOSS = "PAUSED_COMMS_LOSS"
     LOST_COMMS = "COMMS_LOST"
     STOPPED = "STOPPED"
     ESTOP = "ESTOP"
@@ -26,12 +27,15 @@ class MissionState(str, Enum):
 
 class MissionAction(str, Enum):
     """used for status or state of the action's robot"""
+    SET_HOME = "SET_HOME"
     SET_BACK = "SET_BACK"
     START = "START"
     PAUSE = "PAUSE"
     RESUME = "RESUME"
-    RETURN = "RETURN" # return to intial position with same path
+    RETURN = "RETURN"
     STOP = "STOP"
+    ESTOP = "ESTOP"
+    RESET = "RESET"
 
 # payload MQTT
 class RobotStatus(BaseModel):
@@ -129,6 +133,20 @@ class RouteCreateRequest(BaseModel):
 
 class MissionCommandRequest(BaseModel):
     action: MissionAction
+
+
+class ManualCommandRequest(BaseModel):
+    vx: float = Field(..., ge=-1.0, le=1.0)
+    vy: float = Field(..., ge=-1.0, le=1.0)
+    wz: float = Field(..., ge=-1.0, le=1.0)
+
+
+class ManualCommand(BaseModel):
+    """payload for `robot/cmd/manual` (Backend -> ESP32, QoS 0)."""
+    cmd_id: str
+    vx: float
+    vy: float
+    wz: float
 
 
 class WsEnvelope(BaseModel):
