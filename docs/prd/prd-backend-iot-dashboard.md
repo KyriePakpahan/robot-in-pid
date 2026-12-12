@@ -4,8 +4,8 @@
 | :--- | :--- |
 | Dokumen | Product Requirements Document (Track Backend/IoT & Dashboard) |
 | Proyek | Smart Mecanum Transporter (GPS-Assisted Continuous Path Navigation) |
-| Versi | 0.1 (Draft untuk Review) |
-| Tanggal | 15 November 2026 |
+| Versi | 0.2 (Draft untuk Review) |
+| Tanggal | 11 Desember 2026 |
 | Pemilik Track | Tim Backend IoT & Dashboard |
 | Dokumen Pasangan | [PRD Control dan Navigasi](prd-control-navigation.md) |
 
@@ -68,7 +68,8 @@ Tampilan pada layar *smartphone* dirancang responsif tanpa luapan horizontal (*h
 
 1. **Panel Status Ringkas:** Menampilkan status koneksi robot (`ONLINE` atau `OFFLINE` dari LWT), status misi aktif, kondisi kunci GPS (`NO FIX`, `2D FIX`, atau `3D FIX`), jumlah satelit, nilai *Horizontal Dilution of Precision* (HDOP), dan nama rute aktif.
 2. **Kontrol Eksekusi Misi:** Menyediakan tombol aksi `SET_HOME` (mengunci titik nol koordinat lokal), pemilihan rute tersimpan beserta tombol unggah ke robot, serta tombol kendali `START`, `PAUSE`, `RESUME`, `STOP`, dan `ESTOP` (henti darurat).
-3. **Peta Status Ringkas:** Menampilkan posisi terkini robot terhadap jalur *waypoint* secara sederhana agar operator dapat memantau progres di lapangan tanpa memakan ruang layar berlebih.
+3. **Kontrol Manual (Joystick):** Dua joystick virtual (translasi `vx`/`vy` dan rotasi `wz`) dengan tombol sentuh minimal 44 piksel yang mengirim `robot/cmd/manual` pada 10 sampai 20 Hz selama disentuh dan mengirim paket nol saat dilepas. Panel dinonaktifkan dengan keterangan alasan bila `mission_state` berada di `RUNNING`, `PAUSED`, `PAUSED_COMMS_LOSS`, `ESTOP`, atau `FAULT`. Tombol `RESET` tersedia untuk keluar dari `ESTOP` dan `FAULT`.
+4. **Peta Status Ringkas:** Menampilkan posisi terkini robot terhadap jalur *waypoint* secara sederhana agar operator dapat memantau progres di lapangan tanpa memakan ruang layar berlebih.
 
 ### 3.2 Antarmuka Laptop (Mode Engineering dan Evaluasi)
 Tampilan pada layar laptop berfungsi sebagai pusat perencanaan rute, pemantauan teknis detail, dan manajemen data eksperimen.
@@ -96,6 +97,7 @@ Untuk menyeimbangkan kebutuhan presisi skala pendek (10 sampai 30 meter) dan ket
 Karena robot fisik saat ini belum memasang pembagi tegangan baterai maupun sensor arus motor:
 1. Backend menyimpan nilai `battery_v` dan `motor_current_a` sebagai `null` di basis data dan berkas ekspor apabila ESP32 mengirimkan `null`.
 2. Antarmuka Dashboard menampilkan keterangan `"Tidak Terpasang (N/A)"` pada panel daya tanpa memicu peringatan kesalahan atau nilai angka buatan.
+3. Aturan yang sama berlaku bagi modul yang belum tersedia atau belum memiliki data valid: Backend wajib menerima `null` pada `lat`, `lon`, `hdop`, `east_m`, `north_m`, `meas_vx`, `meas_vy`, `meas_wz`, `target_rpm`, `meas_rpm`, dan `cross_track_error_m` (lihat Catatan Kontrak v0.2), menyimpannya sebagai `null`, dan menampilkan `N/A` pada panel dan grafik terkait. Posisi GPS hanya `null` saat belum ada fix.
 
 ---
 
@@ -111,7 +113,8 @@ Broker berjalan di Laptop pada port TCP standar `1883`.
 | `robot/status` | ESP32 -> Backend | 1 | `Retained = true`, `LWT` | Saat konek, putus, atau ganti state | Status koneksi dan state misi terkini robot. |
 | `robot/telemetry` | ESP32 -> Backend | 0 | `Retained = false` | Periodik 10 Hz (setiap 100 ms) | Paket data sensor, estimasi posisi, kontrol, dan error. |
 | `robot/cmd/route` | Backend -> ESP32 | 1 | `Retained = false` | Saat operator unggah rute | Mengirimkan daftar *waypoint* rute misi dalam JSON. |
-| `robot/cmd/mission` | Backend -> ESP32 | 1 | `Retained = false` | Saat ada aksi operator | Perintah misi (`SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`, `ESTOP`). |
+| `robot/cmd/mission` | Backend -> ESP32 | 1 | `Retained = false` | Saat ada aksi operator | Perintah misi (`SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`, `ESTOP`, `RESET`). |
+| `robot/cmd/manual` | Backend -> ESP32 | 0 | `Retained = false` | Berkala 10 sampai 20 Hz selama joystick aktif | Perintah kecepatan bodi untuk mode uji manual (kalibrasi, uji roda, teleoperasi dari Smartphone). |
 | `robot/ack` | ESP32 -> Backend | 1 | `Retained = false` | Setelah menerima `cmd/*` | Konfirmasi penerimaan atau penolakan perintah berdasarkan `cmd_id`. |
 | `robot/heartbeat` | Backend -> ESP32 | 0 | `Retained = false` | Periodik 1 Hz (setiap 1000 ms) | Sinyal hidup dari Backend untuk *watchdog* koneksi ESP32. |
 
@@ -133,6 +136,8 @@ Saat ESP32 terhubung ke broker, ia mendaftarkan pesan *Last Will and Testament* 
   "origin_lat": -6.914744,
   "origin_lon": 107.609810,
   "fault_code": null,
+  "manual_active": false,
+  "gps_mode": "UBX_5HZ",
   "ts_ms": 145200
 }
 ```
@@ -199,7 +204,7 @@ Catatan untuk impor koordinat geografis (`lat, lon`): sebelum mengirim `robot/cm
 }
 ```
 
-Nilai `action` yang valid adalah `SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`, dan `ESTOP`.
+Nilai `action` yang valid adalah `SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`, `ESTOP`, dan `RESET`.
 
 #### E. `robot/ack` (ESP32 -> Backend)
 
@@ -221,6 +226,36 @@ Nilai `action` yang valid adalah `SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`,
   "ts_unix_ms": 1794678200123
 }
 ```
+
+#### G. `robot/cmd/manual` (Backend -> ESP32, mode uji manual)
+Dipakai operator untuk menggerakkan robot dari joystick Dashboard di Smartphone saat kalibrasi, uji roda, atau teleoperasi. Dikirim berkala (disarankan 10 sampai 20 Hz) selama joystick digeser; QoS 0 karena hanya nilai terbaru yang relevan.
+
+```json
+{
+  "cmd_id": "cmd-20261211-010",
+  "vx": 0.5,
+  "vy": 0.0,
+  "wz": 0.0
+}
+```
+
+1. `vx`, `vy`, `wz` berupa **satuan perintah dinormalisasi `-1.0..1.0`** (bukan m/s), dengan konvensi sumbu PRD: `+vx` maju, `+vy` geser kiri, `+wz` putar berlawanan jarum jam. ESP32 membatasi nilai di luar rentang dan menerapkan batas PWM keselamatannya sendiri.
+2. Paket dengan ketiga nilai nol langsung menghentikan robot. Tanpa paket baru selama **500 ms** ESP32 menolkan perintah dan menonaktifkan driver (*command watchdog*).
+3. Perintah manual hanya diterima pada state `IDLE`, `ROUTE_LOADED`, `COMPLETED`, dan `STOPPED`. Pada state lain (`RUNNING`, `PAUSED`, `PAUSED_COMMS_LOSS`, `ESTOP`, `FAULT`) ESP32 menolak lewat `robot/ack` (`accepted: false`, `reason: "INVALID_STATE"`, dibatasi satu ack per detik).
+4. ESP32 hanya mengirim `robot/ack` untuk paket manual pertama setelah robot diam (`accepted: true`) dan untuk penolakan; paket berkala berikutnya tidak di-ack.
+5. Saat bergerak lurus tanpa perintah putar, ESP32 menahan arah dengan PD *heading-hold* dari CMPS12. Status `manual_active` pada `robot/status` bernilai `true` selama mode manual berjalan.
+
+#### Catatan Kontrak v0.2
+1. **Aksi `RESET`:** `robot/cmd/mission` menerima `RESET` untuk keluar dari `ESTOP`, `FAULT`, `COMPLETED`, `STOPPED`, atau `ROUTE_LOADED` menuju `IDLE` (rute dihapus). `ESTOP` hanya dapat di-reset setelah E-STOP fisik dilepas.
+2. **Alasan penolakan `robot/ack`:** `GPS_NO_FIX`, `GPS_HDOP_HIGH`, `GPS_UNSTABLE`, `ORIGIN_NOT_SET`, `CMPS12_NOT_READY`, `NAV_NOT_AVAILABLE`, `NO_ROUTE`, `INVALID_STATE`, `ROUTE_INVALID`, `COMMS_LOST`, `UNKNOWN_ACTION`, `BAD_JSON`, `BAD_PAYLOAD`, `PAYLOAD_TOO_LARGE`, `BUSY`.
+3. **Field opsional `null`:** `lat`, `lon`, dan `hdop` bernilai `null` selama `fix_type < 2` atau data GPS basi (tanpa kalimat GGA baru lebih dari 2 detik); `east_m` dan `north_m` bernilai `null` sampai `SET_HOME` berhasil dan ada fix yang lolos gerbang kualitas. Selama *encoder* belum terpasang, `meas_vx`, `meas_vy`, `meas_wz`, `target_rpm`, `meas_rpm` bernilai `null`, dan `cross_track_error_m` bernilai `null` sampai *path following* tersedia. `heading_deg` juga `null` bila CMPS12 tidak siap, serta `battery_v` dan `motor_current_a` selalu `null`. Backend wajib menerima `null` pada seluruh field tersebut.
+4. **Satuan `target_vx`, `target_vy`, `target_wz`:** selama `r`, `lx`, `ly` belum diukur, ketiganya berupa satuan perintah `-1..1` sehingga sama dengan nilai pada `robot/cmd/manual`. Setelah kinematika terkalibrasi, satuannya menjadi m/s dan rad/s sesuai Bab 4.
+5. **Field baru `manual_active`** (boolean) pada `robot/status`.
+6. **Field baru `gps_mode`** (string) pada `robot/status`: `UBX_5HZ` (konfigurasi UBX berhasil, 38400 bps, 5 Hz), `NMEA_1HZ` (fallback 9600 bps, 1 Hz sesuai PRD Kontrol 2.2), atau `OFF` (belum dikonfigurasi). `robot/status` juga diterbitkan ulang setiap 5 detik karena kualitas GPS berubah-ubah.
+7. **`SET_HOME`:** ESP32 merata-ratakan 5 fix terakhir yang lolos gerbang (`hdop <= 3.0`, semuanya dalam 6 detik terakhir, simpangan terhadap rata-rata <= 3 m). Alasan penolakan: `GPS_NO_FIX` (`fix_type < 2` atau basi), `GPS_HDOP_HIGH`, `GPS_UNSTABLE` (sampel belum cukup atau menyebar). Setelah diterima, `origin_lat`/`origin_lon` pada `robot/status` terisi.
+8. **`START` pada firmware v0.2:** *path following* belum tersedia, sehingga `START` yang lolos seluruh prasyarat (`ORIGIN_NOT_SET`, `CMPS12_NOT_READY`, `GPS_NO_FIX`) ditolak dengan `NAV_NOT_AVAILABLE`.
+
+---
 
 ### 4.3 State Machine Misi dan Aturan Keselamatan Komunikasi
 
@@ -256,7 +291,7 @@ Nilai `action` yang valid adalah `SET_HOME`, `START`, `PAUSE`, `RESUME`, `STOP`,
 2. `GET /api/routes` dan `POST /api/routes` -> Membaca daftar rute dan menyimpan rute baru (dari editor kanvas, preset, atau import CSV/JSON).
 3. `DELETE /api/routes/{route_id}` -> Menghapus rute tersimpan.
 4. `POST /api/missions/upload-route` -> Mengonversi koordinat rute (jika perlu) dan mem-*publish* rute terpilih ke topik MQTT `robot/cmd/route` serta menunggu `robot/ack` dengan batas waktu 3 detik.
-5. `POST /api/missions/command` -> Menerima `{ "action": "SET_HOME|START|PAUSE|RESUME|STOP|ESTOP" }`, mem-*publish* ke `robot/cmd/mission`, membuka atau menutup sesi logging di Backend sesuai aksi, dan mengembalikan status `robot/ack`.
+5. `POST /api/missions/command` -> Menerima `{ "action": "SET_HOME|START|PAUSE|RESUME|STOP|ESTOP|RESET" }`, mem-*publish* ke `robot/cmd/mission`, membuka atau menutup sesi logging di Backend sesuai aksi, dan mengembalikan status `robot/ack`.
 6. `GET /api/experiments` -> Mengembalikan daftar seluruh sesi eksperimen beserta ringkasan metrik pasca-misi.
 7. `GET /api/experiments/{exp_id}/telemetry` -> Mengambil sampel data lintasan untuk keperluan *replay* atau peninjauan ulang di Dashboard Laptop.
 8. `GET /api/experiments/{exp_id}/export?format=csv|parquet` -> Mengunduh berkas dataset mentah satu sesi pengujian.
@@ -266,6 +301,7 @@ Backend membuka satu endpoint WebSocket `ws://<laptop-ip>:8000/ws/live` untuk me
 - `type: "telemetry"` -> Meneruskan paket `robot/telemetry` terbaru disertai `server_ts_unix_ms` dan posisi GPS mentah terkonversi `(raw_gps_east_m, raw_gps_north_m)` apabila `origin_lat`/`origin_lon` tersedia.
 - `type: "status"` -> Meneruskan perubahan `robot/status` (termasuk status LWT `OFFLINE` saat robot hilang kontak).
 - `type: "ack"` -> Meneruskan balasan `robot/ack` ke UI agar operator menerima umpan balik instan jika perintah ditolak ESP32.
+- Pesan masuk dari browser `type: "manual"` dengan `data: {vx, vy, wz}` -> Backend mem-*publish* ke `robot/cmd/manual` (QoS 0) dengan `cmd_id` yang dibangkitkan Backend. Backend menolak pesan di luar rentang `-1..1` dan tidak mem-*publish* saat tidak ada koneksi ke broker.
 
 ### 5.4 Skema Penyimpanan dan Metrik Evaluasi Pasca-Misi
 1. **Tabel SQLite `routes`:** `id`, `name`, `coord_frame`, `waypoints_json`, `created_at`.

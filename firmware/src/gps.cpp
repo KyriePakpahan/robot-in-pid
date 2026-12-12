@@ -1,0 +1,223 @@
+#include "gps.h"
+#include <Arduino.h>
+#include <math.h>
+#include "config.h"
+#include "nmea.h"
+#include "ubx.h"
+
+static SemaphoreHandle_t mtx;
+static GpsData data = {0, 0, 99.9f, 0, 0, 0, 0};
+static GpsMode mode = GpsMode::OFF;
+static int gsaFix = 0;
+static uint32_t gsaMs = 0;
+
+// Fix terbaru yang lolos gerbang kualitas, untuk rata-rata SET_HOME.
+struct Sample { double lat, lon; uint32_t ms; };
+static Sample ring[cfg::HOME_SAMPLES];
+static int ringCount = 0, ringHead = 0;
+
+static HardwareSerial &uart = Serial2;
+
+const char *gpsModeName(GpsMode m) {
+  switch (m) {
+    case GpsMode::UBX_5HZ: return "UBX_5HZ";
+    case GpsMode::NMEA_1HZ: return "NMEA_1HZ";
+    default: return "OFF";
+  }
+}
+
+// ---------- Konfigurasi UBX ----------
+
+static void sendUbx(const uint8_t *msg, size_t n) {
+  uart.write(msg, n);
+  uart.flush();
+}
+
+// Tunggu UBX-ACK-ACK (B5 62 05 01 02 00 cls id) untuk pesan konfigurasi (cls, id).
+static bool waitAck(uint8_t cls, uint8_t id, uint32_t timeoutMs) {
+  const uint8_t want[8] = {0xB5, 0x62, 0x05, 0x01, 0x02, 0x00, cls, id};
+  uint8_t win[8] = {};
+  uint32_t t0 = millis();
+  while (millis() - t0 < timeoutMs) {
+    while (uart.available()) {
+      memmove(win, win + 1, 7);
+      win[7] = (uint8_t)uart.read();
+      if (memcmp(win, want, 8) == 0) return true;
+    }
+    vTaskDelay(1);
+  }
+  return false;
+}
+
+static void openUart(uint32_t baud) {
+  uart.end();
+  uart.setRxBufferSize(1024);
+  uart.begin(baud, SERIAL_8N1, cfg::GPS_RX_PIN, cfg::GPS_TX_PIN);
+  vTaskDelay(pdMS_TO_TICKS(50));
+  while (uart.available()) uart.read();
+}
+
+static bool setRate(uint16_t ms) {
+  uint8_t msg[16];
+  size_t n = ubxCfgRate(ms, msg);
+  for (int i = 0; i < 2; i++) {
+    sendUbx(msg, n);
+    if (waitAck(UBX_CLS_CFG, UBX_CFG_RATE, cfg::GPS_ACK_TIMEOUT_MS)) return true;
+  }
+  return false;
+}
+
+// Buka UART pada `baud` dan minta modul memakai laju `ms`; true jika modul mengirim ACK.
+static bool probe(uint32_t baud, uint16_t ms) {
+  openUart(baud);
+  return setRate(ms);
+}
+
+static void nmeaOnlyGgaGsa() {
+  uint8_t msg[16];
+  const uint8_t off[] = {NMEA_ID_GLL, NMEA_ID_GSV, NMEA_ID_VTG, NMEA_ID_RMC};
+  for (uint8_t id : off) {
+    sendUbx(msg, ubxCfgNmeaRate(id, 0, msg));
+    waitAck(UBX_CLS_CFG, UBX_CFG_MSG, cfg::GPS_ACK_TIMEOUT_MS);
+  }
+}
+
+// PRD 2.2: UBX 5 Hz + baud tinggi, atau fallback NMEA 9600 bps 1 Hz tanpa menghentikan sistem.
+static void configureModule() {
+  // Modul bisa sudah berada di baud cepat bila ESP32 di-reset tanpa memutus daya GPS.
+  if (probe(cfg::GPS_BAUD_FAST, cfg::GPS_RATE_MS)) {
+    nmeaOnlyGgaGsa();
+    mode = GpsMode::UBX_5HZ;
+    return;
+  }
+  if (probe(cfg::GPS_BAUD_DEFAULT, cfg::GPS_RATE_MS)) {
+    uint8_t msg[32];
+    sendUbx(msg, ubxCfgPrtUart1(cfg::GPS_BAUD_FAST, msg));
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (probe(cfg::GPS_BAUD_FAST, cfg::GPS_RATE_MS)) {
+      nmeaOnlyGgaGsa();
+      mode = GpsMode::UBX_5HZ;
+      return;
+    }
+    // Pindah baud gagal: kembali ke 9600 dan laju 1 Hz agar saluran NMEA muat.
+    if (probe(cfg::GPS_BAUD_DEFAULT, 1000)) {
+      Serial.println("GPS: peningkatan baud gagal, fallback NMEA 9600 bps 1 Hz");
+      mode = GpsMode::NMEA_1HZ;
+      return;
+    }
+  }
+  Serial.println("GPS: tidak ada ACK UBX, fallback NMEA 9600 bps 1 Hz");
+  openUart(cfg::GPS_BAUD_DEFAULT);
+  mode = GpsMode::NMEA_1HZ;
+}
+
+// ---------- Pembacaan NMEA ----------
+
+static float distanceM(double lat1, double lon1, double lat2, double lon2) {
+  const double R = 6371000.0, k = M_PI / 180.0;
+  double n = (lat2 - lat1) * k * R;
+  double e = (lon2 - lon1) * k * R * cos(lat1 * k);
+  return (float)sqrt(n * n + e * e);
+}
+
+static void onSentence(const char *line, uint32_t now) {
+  NmeaResult r;
+  if (!nmeaParse(line, r)) return;
+
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  if (r.kind == NmeaResult::GSA) {
+    gsaFix = r.gsaFixType;
+    gsaMs = now;
+  } else if (r.kind == NmeaResult::GGA) {
+    bool gsaFresh = gsaMs != 0 && now - gsaMs < cfg::GPS_STALE_MS;
+    int fix = 0;
+    if (r.ggaFix) fix = gsaFresh ? (gsaFix >= 2 ? gsaFix : 0) : 2;   // tanpa GSA, asumsikan 2D
+    data.fixType = fix;
+    data.sats = r.sats;
+    data.hdop = r.hdop;
+    data.fixMs = now;
+    data.seq++;
+    if (fix >= 2) {
+      data.lat = r.lat;
+      data.lon = r.lon;
+      if (r.hdop <= cfg::GPS_HDOP_MAX) {
+        ring[ringHead] = {r.lat, r.lon, now};
+        ringHead = (ringHead + 1) % cfg::HOME_SAMPLES;
+        if (ringCount < cfg::HOME_SAMPLES) ringCount++;
+      }
+    }
+  }
+  xSemaphoreGive(mtx);
+}
+
+static void gpsTask(void *) {
+  configureModule();
+  Serial.print("GPS mode: ");
+  Serial.println(gpsModeName(mode));
+
+  char line[128];
+  size_t len = 0;
+  for (;;) {
+    while (uart.available()) {
+      char c = (char)uart.read();
+      if (c == '$') len = 0;                       // awal kalimat baru
+      if (c == '\n' || c == '\r') {
+        if (len > 0) {
+          line[len] = 0;
+          onSentence(line, millis());
+          len = 0;
+        }
+      } else if (len < sizeof(line) - 1) {
+        line[len++] = c;
+      } else {
+        len = 0;                                   // kalimat terlalu panjang: buang
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+// ---------- API ----------
+
+void gpsBegin() {
+  mtx = xSemaphoreCreateMutex();
+  xTaskCreatePinnedToCore(gpsTask, "gps", cfg::GPS_TASK_STACK, nullptr, 1, nullptr, cfg::GPS_TASK_CORE);
+}
+
+GpsData gpsRead() {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  GpsData d = data;
+  xSemaphoreGive(mtx);
+  if (millis() - d.fixMs > cfg::GPS_STALE_MS) d.fixType = 0;    // data basi
+  return d;
+}
+
+GpsMode gpsMode() { return mode; }
+
+HomeFix gpsHomeFix() {
+  GpsData d = gpsRead();
+  if (d.fixType < 2) return {false, "GPS_NO_FIX", 0, 0};
+  if (d.hdop > cfg::GPS_HDOP_MAX) return {false, "GPS_HDOP_HIGH", 0, 0};
+
+  Sample s[cfg::HOME_SAMPLES];
+  int n = 0;
+  uint32_t now = millis();
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  if (ringCount == cfg::HOME_SAMPLES) {
+    for (int i = 0; i < cfg::HOME_SAMPLES; i++) s[n++] = ring[i];
+  }
+  xSemaphoreGive(mtx);
+  if (n < cfg::HOME_SAMPLES) return {false, "GPS_UNSTABLE", 0, 0};   // belum cukup sampel
+
+  double lat = 0, lon = 0;
+  for (int i = 0; i < n; i++) {
+    if (now - s[i].ms > cfg::HOME_WINDOW_MS) return {false, "GPS_UNSTABLE", 0, 0};
+    lat += s[i].lat;
+    lon += s[i].lon;
+  }
+  lat /= n;
+  lon /= n;
+  for (int i = 0; i < n; i++)
+    if (distanceM(lat, lon, s[i].lat, s[i].lon) > cfg::HOME_MAX_SPREAD_M) return {false, "GPS_UNSTABLE", 0, 0};
+  return {true, nullptr, lat, lon};
+}

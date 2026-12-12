@@ -24,3 +24,7 @@ frontend/dist/
 # IDE
 .vscode/
 .idea/
+# Firmware (PlatformIO)
+firmware/.pio/
+firmware/include/secrets.h
+tools/gps-test/.pio/
