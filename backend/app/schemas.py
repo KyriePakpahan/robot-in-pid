@@ -14,11 +14,13 @@ class MissionState(str, Enum):
     """used for status or state of the mission"""
     IDLE = "IDLE"
     PATH_LOADED = "PATH_LOADED"
+    ROUTE_LOADED = "ROUTE_LOADED"
     RUNNING = "RUNNING"
     COMPLETED = "COMPLETED"
     PAUSED = "PAUSED"
     LOST_COMMS = "COMMS_LOST"
     STOPPED = "STOPPED"
+    ESTOP = "ESTOP"
     FAULT = "FAULT"
 
 
@@ -44,6 +46,8 @@ class RobotStatus(BaseModel):
     origin_set: Optional[bool] = None
     origin_lat: Optional[float] = None
     origin_lon: Optional[float] = None
+    gps_mode: Optional[str] = None
+    manual_active: Optional[bool] = None
     fault_code: Optional[str] = None
     ts_ms: Optional[int] = None
 
@@ -55,26 +59,26 @@ class RobotTelemetry(BaseModel):
     seq: int
     mission_state: MissionState
     waypoint_id: int
-    lat: float
-    lon: float
+    lat: Optional[float] = None
+    lon: Optional[float] = None
     fix_type: int
     sats: int
-    hdop: float
-    east_m: float
-    north_m: float
-    heading_deg: float
+    hdop: Optional[float] = None
+    east_m: Optional[float] = None
+    north_m: Optional[float] = None
+    heading_deg: Optional[float] = None
     yaw_rate_dps: float
     target_vx: float
     target_vy: float
     target_wz: float
-    meas_vx: float
-    meas_vy: float
-    meas_wz: float
-    target_rpm: WheelArray
-    meas_rpm: WheelArray
-    cross_track_error_m: float
+    meas_vx: Optional[float] = None
+    meas_vy: Optional[float] = None
+    meas_wz: Optional[float] = None
+    target_rpm: Optional[WheelArray] = None
+    meas_rpm: Optional[WheelArray] = None
+    cross_track_error_m: Optional[float] = None
     battery_v: Optional[float] = None
-
+    motor_current_a: Optional[float] = None
 class Waypoint(BaseModel):
     wp_id: int = Field(..., ge=1)
     east_m: float

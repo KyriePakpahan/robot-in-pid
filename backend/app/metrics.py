@@ -29,25 +29,32 @@ def compute_metrics(df: pd.DataFrame) -> dict[str, Optional[float]]:
 
     # cross track error (CTE)
     cte = df["cross_track_error_m"].to_numpy(dtype=float)
-    rmse_cte_m = _safe_float(np.sqrt(np.mean(cte**2)))
-    max_cte_m = _safe_float(np.max(np.abs(cte)))
+    cte_valid = cte[np.isfinite(cte)]
+    rmse_cte_m = _safe_float(np.sqrt(np.mean(cte_valid**2))) if len(cte_valid) else None
+    max_cte_m = _safe_float(np.max(np.abs(cte_valid))) if len(cte_valid) else None
 
     # actual speed sqrt(meas_vx^2 + meas_vy^2)
     meas_vx = df["meas_vx"].to_numpy(dtype=float)
     meas_vy = df["meas_vy"].to_numpy(dtype=float)
     speed = np.hypot(meas_vx, meas_vy)
-    mean_speed_mps = _safe_float(np.mean(speed))
+    speed_valid = speed[np.isfinite(speed)]
+    mean_speed_mps = _safe_float(np.mean(speed_valid)) if len(speed_valid) else None
 
 
     # duration time for one mission from timestamp
     ts_ms = df["ts_ms"].to_numpy(dtype=float)
-    duration_s = _safe_float(max(0.0, (ts_ms[-1] - ts_ms[0]) / 1000.0))
+    ts_valid = ts_ms[np.isfinite(ts_ms)]
+    duration_s = _safe_float(max(0.0, (ts_valid[-1] - ts_valid[0]) / 1000.0)) if len(ts_valid) >= 2 else 0.0
 
     # target versus measured speed
     target_vx = df["target_vx"].to_numpy(dtype=float)
     target_vy = df["target_vy"].to_numpy(dtype=float)
-    rmse_vx_mps = _safe_float(np.sqrt(np.mean((target_vx - meas_vx) ** 2)))
-    rmse_vy_mps = _safe_float(np.sqrt(np.mean((target_vy - meas_vy) ** 2)))
+    err_vx = (target_vx - meas_vx)
+    err_vy = (target_vy - meas_vy)
+    err_vx_valid = err_vx[np.isfinite(err_vx)]
+    err_vy_valid = err_vy[np.isfinite(err_vy)]
+    rmse_vx_mps = _safe_float(np.sqrt(np.mean(err_vx_valid ** 2))) if len(err_vx_valid) else None
+    rmse_vy_mps = _safe_float(np.sqrt(np.mean(err_vy_valid ** 2))) if len(err_vy_valid) else None
 
     # average heading error
     mean_heading_err_deg: Optional[float] = None
@@ -55,11 +62,13 @@ def compute_metrics(df: pd.DataFrame) -> dict[str, Optional[float]]:
     if len(df) >= 2:
         de = np.diff(df["east_m"].to_numpy(dtype=float))
         dn = np.diff(df["north_m"].to_numpy(dtype=float))
-        moving = np.hypot(de, dn) > 1e-3  # abaikan titik saat robot diam
+        step_dist = np.hypot(de, dn)
+        heading_next = df["heading_deg"].to_numpy(dtype=float)[1:]
+        moving = np.isfinite(step_dist) & (step_dist > 1e-3) & np.isfinite(heading_next)
 
         if np.any(moving):
             track_deg = np.degrees(np.arctan2(de[moving], dn[moving])) % 360
-            heading_deg = df["heading_deg"].to_numpy(dtype=float)[1:][moving]
+            heading_deg = heading_next[moving]
             err_deg = np.abs(_wrap_angle_deg(track_deg - heading_deg))
             mean_heading_err_deg = _safe_float(np.mean(err_deg))
 
@@ -67,12 +76,13 @@ def compute_metrics(df: pd.DataFrame) -> dict[str, Optional[float]]:
     wheels = ("fl", "fr", "rl", "rr")
 
     if all(f"target_rpm_{w}" in df.columns and f"meas_rpm_{w}" in df.columns for w in wheels):
-        sq_errors = [
+        sq_errors = np.concatenate([
             (df[f"target_rpm_{w}"].to_numpy(dtype=float) - df[f"meas_rpm_{w}"].to_numpy(dtype=float)) ** 2
             for w in wheels
-        ]
-
-        rmse_rpm = _safe_float(np.sqrt(np.mean(np.concatenate(sq_errors))))
+        ])
+        sq_valid = sq_errors[np.isfinite(sq_errors)]
+        if len(sq_valid):
+            rmse_rpm = _safe_float(np.sqrt(np.mean(sq_valid)))
 
     return {
         "rmse_cte_m": rmse_cte_m,

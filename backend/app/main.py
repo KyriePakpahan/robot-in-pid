@@ -1,5 +1,6 @@
 """FastAPI entry point: REST API, WebSocket /ws/live, and static React serving."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
@@ -159,7 +160,7 @@ async def upload_route(payload: UploadRouteRequest) -> dict[str, Any]:
         ack = await mqtt_bridge.send_route(cmd)
     except ConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except TimeoutError as exc:
+    except (TimeoutError, asyncio.TimeoutError) as exc:
         raise HTTPException(status_code=504, detail="Timed out waiting for robot/ack (3s).") from exc
 
     return {"cmd_id": cmd.cmd_id, "ack": ack.model_dump(mode="json")}
@@ -183,7 +184,7 @@ async def send_mission_command(payload: MissionCommandRequest) -> dict[str, Any]
         ack = await mqtt_bridge.send_mission_command(cmd)
     except ConnectionError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    except TimeoutError as exc:
+    except (TimeoutError, asyncio.TimeoutError) as exc:
         raise HTTPException(status_code=504, detail="Timed out waiting for robot/ack (3s).") from exc
 
     # syncrhonize experiment recording state with robot mission state

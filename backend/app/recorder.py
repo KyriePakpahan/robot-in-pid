@@ -49,12 +49,12 @@ CSV_COLUMNS = [
 
 # convert raw gps (latitude, longitude) to local east-north coordinates relative to origin
 def latlon_to_local_en(
-                        lat: float,
-                        lon: float,
+                        lat: Optional[float],
+                        lon: Optional[float],
                         origin_lat: Optional[float],
                         origin_lon: Optional[float],
                     ) -> tuple[Optional[float], Optional[float]]:
-    if origin_lat is None or origin_lon is None:
+    if lat is None or lon is None or origin_lat is None or origin_lon is None:
         return None, None
 
     d_lat = math.radians(lat - origin_lat)
@@ -74,6 +74,9 @@ def flatten_telemetry(
  
     ts_now = server_ts_unix_ms if server_ts_unix_ms is not None else int(time.time() * 1000)
     raw_e, raw_n = latlon_to_local_en(telemetry.lat, telemetry.lon, origin_lat, origin_lon)
+
+    t_rpm = telemetry.target_rpm if telemetry.target_rpm is not None else [None, None, None, None]
+    m_rpm = telemetry.meas_rpm if telemetry.meas_rpm is not None else [None, None, None, None]
 
     return {
         "server_ts_unix_ms": ts_now,
@@ -98,14 +101,14 @@ def flatten_telemetry(
         "meas_vx": telemetry.meas_vx,
         "meas_vy": telemetry.meas_vy,
         "meas_wz": telemetry.meas_wz,
-        "target_rpm_fl": telemetry.target_rpm[0],
-        "target_rpm_fr": telemetry.target_rpm[1],
-        "target_rpm_rl": telemetry.target_rpm[2],
-        "target_rpm_rr": telemetry.target_rpm[3],
-        "meas_rpm_fl": telemetry.meas_rpm[0],
-        "meas_rpm_fr": telemetry.meas_rpm[1],
-        "meas_rpm_rl": telemetry.meas_rpm[2],
-        "meas_rpm_rr": telemetry.meas_rpm[3],
+        "target_rpm_fl": t_rpm[0],
+        "target_rpm_fr": t_rpm[1],
+        "target_rpm_rl": t_rpm[2],
+        "target_rpm_rr": t_rpm[3],
+        "meas_rpm_fl": m_rpm[0],
+        "meas_rpm_fr": m_rpm[1],
+        "meas_rpm_rl": m_rpm[2],
+        "meas_rpm_rr": m_rpm[3],
         "cross_track_error_m": telemetry.cross_track_error_m,
         "battery_v": telemetry.battery_v,
         "motor_current_a": getattr(telemetry, "motor_current_a", None),
