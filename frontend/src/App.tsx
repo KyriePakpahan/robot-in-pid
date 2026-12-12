@@ -155,17 +155,19 @@ export function App() {
           if (action === "START") {
             setRecordingHint(true);
             pushToast("lime", "Mission started | Recording active");
-          } else if (action === "STOP") {
+          } else if (action === "STOP" || action === "ESTOP") {
             setRecordingHint(false);
             pushToast("lime", "Robot stopped safely");
           } else if (action === "PAUSE") {
             pushToast("periwinkle", "Mission paused");
           } else if (action === "RESUME") {
             pushToast("lime", "Mission resumed");
+          } else if (action === "RESET") {
+            pushToast("lime", "Robot reset | Ready");
+          } else if (action === "SET_HOME" || action === "SET_BACK") {
+            pushToast("lime", "Home point saved here");
           } else if (action === "RETURN") {
             pushToast("lime", "Returning to home point");
-          } else if (action === "SET_BACK") {
-            pushToast("lime", "Home point saved here");
           }
           void loadWorkspaceData();
           void refreshHealth();

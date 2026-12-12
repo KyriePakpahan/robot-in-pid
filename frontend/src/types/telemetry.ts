@@ -7,18 +7,22 @@ export type MissionState =
   | "RUNNING"
   | "COMPLETED"
   | "PAUSED"
+  | "PAUSED_COMMS_LOSS"
   | "COMMS_LOST"
   | "STOPPED"
   | "ESTOP"
   | "FAULT";
 
 export type MissionAction =
+  | "SET_HOME"
   | "SET_BACK"
   | "START"
   | "PAUSE"
   | "RESUME"
   | "RETURN"
-  | "STOP";
+  | "STOP"
+  | "ESTOP"
+  | "RESET";
 
 export type CoordFrame = "LOCAL_EN" | "GEO_LATLON";
 

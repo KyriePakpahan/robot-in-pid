@@ -65,12 +65,18 @@ function toFriendlyError(status: number, rawDetail: string): FriendlyApiError {
 export function friendlyAckReason(reason: string | null | undefined): string {
   if (!reason) return "Command declined | Check robot state";
   const r = reason.toLowerCase();
-  if (r.includes("invalid_state")) return "Already stopped | Robot standing by";
+  if (r.includes("gps_hdop_high")) return "GPS accuracy low | Wait for stronger signal";
+  if (r.includes("gps_unstable")) return "GPS signal unstable | Hold robot still";
   if (r.includes("gps") || r.includes("fix")) return "Waiting for GPS signal | Try outdoors";
+  if (r.includes("cmps12")) return "Compass not ready | Check sensor";
+  if (r.includes("nav_not_available")) return "Auto drive not enabled in firmware";
   if (r.includes("origin")) return "Set home point first";
+  if (r.includes("no_route") || r.includes("path") || r.includes("route")) return "Upload a route before starting";
+  if (r.includes("comms_lost")) return "Robot link lost | Reconnect first";
+  if (r.includes("invalid_state")) return "Action not available right now";
   if (r.includes("running") || r.includes("busy")) return "Locked | Stop robot first";
-  if (r.includes("path") || r.includes("route")) return "Upload a route before starting";
   if (r.includes("fault")) return "Robot safety check active";
+  if (r.includes("unknown_action")) return "Command not supported by firmware";
   return "Command declined | Check robot state";
 }
 
@@ -148,6 +154,14 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action }),
+    });
+  },
+
+  sendManualCommand(vx: number, vy: number, wz: number): Promise<{ sent: boolean; cmd_id: string }> {
+    return requestJson("/api/missions/manual", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vx, vy, wz }),
     });
   },
 

@@ -61,7 +61,9 @@ function getHeroSubtitle(status: RobotStatus, wsConnected: boolean): string {
 
 function getMotionWord(missionState: string | null, speed: number): string {
   if (missionState === "RUNNING" || speed > 0.05) return "Moving";
-  if (missionState === "PAUSED") return "Paused";
+  if (missionState === "PAUSED" || missionState === "PAUSED_COMMS_LOSS") return "Paused";
+  if (missionState === "ESTOP") return "Emergency stop";
+  if (missionState === "FAULT") return "Safety fault";
   if (missionState === "COMPLETED") return "Done";
   return "Standing by";
 }
@@ -90,7 +92,8 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
   const isOffline = !wsConnected || !brokerConnected || robotStatus.conn_state === "OFFLINE";
   const missionState = robotStatus.mission_state;
   const isRunning = missionState === "RUNNING";
-  const isPaused = missionState === "PAUSED";
+  const isPaused = missionState === "PAUSED" || missionState === "PAUSED_COMMS_LOSS";
+  const stopAction: MissionAction = isRunning || isPaused ? "STOP" : "ESTOP";
 
   const currentSpeed = displayTelemetry
     ? speedFromVector(displayTelemetry.meas_vx, displayTelemetry.meas_vy)
@@ -439,9 +442,9 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
                   </span>
                 </div>
                 <div>
-                  <span className="block text-[16px] font-bold text-[#111318]">Return</span>
+                  <span className="block text-[16px] font-bold text-[#111318]">Home</span>
                   <span className="block text-[12px] font-medium text-[#59626E]">
-                    Back to home
+                    Set home | Reset
                   </span>
                 </div>
               </button>
@@ -479,7 +482,7 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
             {/* 1-Tap Safety Crimson STOP (NO confirmation dialog!) */}
             <button
               type="button"
-              onClick={() => onMissionAction("STOP")}
+              onClick={() => onMissionAction(stopAction)}
               className="sourcio-press w-full h-[64px] rounded-full bg-[#BE123C] text-white text-[16px] font-bold tracking-wide shadow-pill hover:bg-[#A60F34]"
             >
               STOP
@@ -565,7 +568,7 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
               </p>
               <button
                 type="button"
-                onClick={() => onMissionAction("STOP")}
+                onClick={() => onMissionAction(stopAction)}
                 className="sourcio-press w-full h-[62px] rounded-full bg-[#BE123C] text-white text-[16px] font-bold"
               >
                 STOP
@@ -663,9 +666,9 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
                     </span>
                   </div>
                   <div>
-                    <span className="block text-[15px] font-bold text-[#111318]">Return</span>
+                    <span className="block text-[15px] font-bold text-[#111318]">Home</span>
                     <span className="block text-[12px] font-medium text-[#59626E]">
-                      Back to home
+                      Set home | Reset
                     </span>
                   </div>
                 </button>
@@ -700,7 +703,7 @@ export const LiveMonitorView: React.FC<LiveMonitorViewProps> = ({
               {/* 1-Tap 62px Safety Crimson STOP */}
               <button
                 type="button"
-                onClick={() => onMissionAction("STOP")}
+                onClick={() => onMissionAction(stopAction)}
                 className="sourcio-press w-full h-[62px] rounded-full bg-[#BE123C] text-white text-[16px] font-bold tracking-wide"
               >
                 STOP

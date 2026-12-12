@@ -385,32 +385,32 @@ export const RoutePickerModal: React.FC<RoutePickerModalProps> = ({
         </button>
       </div>
 
-      {/* Mobile 05A Quick Return | Set Back Section */}
+      {/* Mobile 05A Quick Set Home | Reset Section */}
       <div className="mt-6 pt-5 border-t border-[#E2E6EA] md:hidden">
-        <p className="text-[16px] font-bold text-[#111318]">Confirm Return | Set Back</p>
+        <p className="text-[16px] font-bold text-[#111318]">Set Home | Reset</p>
         <p className="mt-0.5 text-[12px] font-medium text-[#59626E]">
-          Return follows path | Set Back saves home
+          Set Home saves origin | Reset returns to idle
         </p>
         <div className="mt-3.5 grid grid-cols-2 gap-3">
           <button
             type="button"
             onClick={() => {
-              onMissionAction("SET_BACK");
+              onMissionAction("SET_HOME");
               onClose();
             }}
             className="sourcio-press h-12 rounded-full bg-[#DBFF33] text-[13px] font-bold text-[#111318]"
           >
-            SET BACK
+            SET HOME
           </button>
           <button
             type="button"
             onClick={() => {
-              onMissionAction("RETURN");
+              onMissionAction("RESET");
               onClose();
             }}
             className="sourcio-press h-12 rounded-full bg-[#111318] text-[13px] font-bold text-white"
           >
-            RETURN
+            RESET
           </button>
         </div>
       </div>
@@ -666,12 +666,12 @@ export const RunReplayModal: React.FC<RunReplayModalProps> = ({
 };
 
 /* =========================================================================
-   Popup 4: Confirm Return | Set Back Modal
+   Popup 4: Set Home | Reset Modal
    ========================================================================= */
 interface ConfirmHomeActionModalProps {
   open: boolean;
   onClose: () => void;
-  onConfirmAction: (action: "SET_BACK" | "RETURN") => void;
+  onConfirmAction: (action: "SET_HOME" | "RESET") => void;
 }
 
 export const ConfirmHomeActionModal: React.FC<ConfirmHomeActionModalProps> = ({
@@ -682,8 +682,8 @@ export const ConfirmHomeActionModal: React.FC<ConfirmHomeActionModalProps> = ({
   <ModalShell
     open={open}
     onClose={onClose}
-    title="Confirm Return | Set Back"
-    subtitle="Choose home action"
+    title="Set Home | Reset"
+    subtitle="Choose robot home action"
     icon={
       <span className="h-11 w-11 shrink-0 rounded-full bg-[#DBFF33] text-[#111318] flex items-center justify-center">
         <Undo2 className="h-5 w-5" />
@@ -691,7 +691,7 @@ export const ConfirmHomeActionModal: React.FC<ConfirmHomeActionModalProps> = ({
     }
   >
     <p className="text-[14px] font-medium text-[#111318]">
-      Return follows path home | Set Back saves home here
+      Set Home saves current GPS point | Reset clears stop or route
     </p>
     <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5">
       <button
@@ -704,22 +704,22 @@ export const ConfirmHomeActionModal: React.FC<ConfirmHomeActionModalProps> = ({
       <button
         type="button"
         onClick={() => {
-          onConfirmAction("SET_BACK");
+          onConfirmAction("SET_HOME");
           onClose();
         }}
         className="sourcio-press h-12 rounded-full bg-[#93B6FF] px-6 text-[13px] font-bold text-[#111318]"
       >
-        SET BACK
+        SET HOME
       </button>
       <button
         type="button"
         onClick={() => {
-          onConfirmAction("RETURN");
+          onConfirmAction("RESET");
           onClose();
         }}
         className="sourcio-press h-12 rounded-full bg-[#111318] px-6 text-[13px] font-bold text-white"
       >
-        RETURN
+        RESET
       </button>
     </div>
   </ModalShell>
