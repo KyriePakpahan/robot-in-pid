@@ -11,6 +11,7 @@ import {
   type ToastItem,
 } from "../types/telemetry";
 import { api, FriendlyApiError } from "../services/api";
+import type { UsePhoneGpsResult } from "../hooks/usePhoneGps";
 
 /* =========================================================================
    Shared Modal / Mobile Bottom-Sheet Shell (Escape-closable, Backdrop-closable)
@@ -794,6 +795,7 @@ interface RobotStatusPopoverProps {
   brokerConnected: boolean;
   wsClients: number;
   robotStatus: RobotStatus;
+  phoneGps: UsePhoneGpsResult;
   onReconnect: () => void;
 }
 
@@ -804,20 +806,65 @@ export const RobotStatusPopover: React.FC<RobotStatusPopoverProps> = ({
   brokerConnected,
   wsClients,
   robotStatus,
+  phoneGps,
   onReconnect,
 }) => {
   const linkReady = brokerConnected && robotStatus.conn_state === "ONLINE";
   const homeSaved = Boolean(robotStatus.origin_set);
+  const isPhoneGps = robotStatus.gps_mode === "PHONE_GPS";
+  const gpsLabel = isPhoneGps
+    ? `Phone GPS${robotStatus.gps_hdop != null ? ` | HDOP ${robotStatus.gps_hdop.toFixed(1)}` : ""}`
+    : (robotStatus.gps_fix_type ?? 0) >= 2
+      ? `Onboard | ${robotStatus.gps_sats ?? 0} sats`
+      : "Waiting for Phone GPS";
+  const wifiText =
+    robotStatus.wifi_rssi != null && robotStatus.wifi_rssi !== 0
+      ? ` | Wi-Fi ${robotStatus.wifi_rssi} dBm`
+      : "";
 
   return (
     <ModalShell open={open} onClose={onClose} title="Robot Status" maxWidthClass="max-w-[460px]">
       <div className="flex flex-col gap-3">
-        <div className="rounded-full bg-[#F5F6F8] px-5 py-3.5 text-[13px] font-bold text-[#111318]">
-          Robot link | {linkReady ? "Connected" : "Disconnected"}
+        <div className="rounded-full bg-[#F5F6F8] px-5 py-3.5 text-[13px] font-bold text-[#111318] tabular-nums">
+          Robot link | {linkReady ? "Connected" : "Disconnected"}{wifiText}
+        </div>
+
+        <div className="rounded-full bg-[#F5F6F8] px-5 py-3.5 text-[13px] font-bold text-[#111318] tabular-nums">
+          GPS source | {gpsLabel}
         </div>
 
         <div className="rounded-full bg-[#F5F6F8] px-5 py-3.5 text-[13px] font-bold text-[#111318] tabular-nums">
           Live updates | {wsConnected ? `Active | ${wsClients} ${wsClients === 1 ? "device" : "devices"}` : "Reconnecting"}
+        </div>
+
+        {/* Phone GPS Stream Toggle (use only on phone mounted on robot) */}
+        <div className="rounded-[24px] bg-[#F5F6F8] p-4 flex flex-col gap-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[13px] font-bold text-[#111318]">This device GPS</p>
+              <p className="text-[11px] font-medium text-[#59626E] tabular-nums truncate">
+                {phoneGps.active
+                  ? phoneGps.accuracyM !== null
+                    ? `Streaming | ±${phoneGps.accuracyM.toFixed(1)} m | ${phoneGps.fixesSent} sent`
+                    : "Waiting for GPS lock..."
+                  : "Enable only on the phone mounted on robot"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={phoneGps.toggle}
+              className={`sourcio-press shrink-0 h-10 rounded-full px-4 text-[12px] font-bold ${
+                phoneGps.active
+                  ? "bg-[#DBFF33] text-[#111318]"
+                  : "bg-[#111318] text-white"
+              }`}
+            >
+              {phoneGps.active ? "Stop GPS" : "Start GPS"}
+            </button>
+          </div>
+          {phoneGps.errorMsg && (
+            <p className="text-[11px] font-semibold text-[#BE123C]">{phoneGps.errorMsg}</p>
+          )}
         </div>
 
         <div className="flex items-center gap-2.5">

@@ -2,10 +2,18 @@ import type {
   ExperimentRecord,
   ExperimentTelemetryResponse,
   HealthResponse,
+  LocalWaypoint,
   MissionAction,
+  PathRecordMode,
+  PathRecordResult,
+  PathRecorderStatus,
+  PhoneGpsIngestResponse,
+  PhoneGpsPayload,
+  PhoneGpsStatus,
   RobotAck,
   RouteCreatePayload,
   RouteRecord,
+  StaticCaptureResult,
 } from "../types/telemetry";
 
 export type ApiErrorKind = "locked" | "origin" | "offline" | "timeout" | "validation" | "not_found" | "unknown";
@@ -43,6 +51,18 @@ function toFriendlyError(status: number, rawDetail: string): FriendlyApiError {
   if (status === 400) {
     if (d.includes("origin")) {
       return new FriendlyApiError(status, "origin", "Set home point before using a GPS path");
+    }
+    if (d.includes("no gps") || d.includes("capture window") || d.includes("no position samples")) {
+      return new FriendlyApiError(status, "validation", "Waiting for GPS signal | Try outdoors");
+    }
+    if (d.includes("static recording session")) {
+      return new FriendlyApiError(status, "validation", "Press Start before capturing a point");
+    }
+    if (d.includes("already in progress")) {
+      return new FriendlyApiError(status, "validation", "Capture already running");
+    }
+    if (d.includes("no continuous trail")) {
+      return new FriendlyApiError(status, "validation", "No recorded samples to simplify");
     }
     return new FriendlyApiError(status, "validation", "Invalid file | Check route columns");
   }
@@ -201,5 +221,63 @@ export const api = {
     return requestJson(`/api/experiments/${encodeURIComponent(expId)}`, {
       method: "DELETE",
     });
+  },
+
+  getPathRecorderStatus(): Promise<PathRecorderStatus> {
+    return requestJson<PathRecorderStatus>("/api/path-recorder/status");
+  },
+
+  startPathRecorder(mode: PathRecordMode): Promise<PathRecorderStatus> {
+    return requestJson<PathRecorderStatus>("/api/path-recorder/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    });
+  },
+
+  captureStaticPoint(durationSec = 4.0, targetSpeedMps = 0.8): Promise<StaticCaptureResult> {
+    return requestJson<StaticCaptureResult>("/api/path-recorder/capture-point", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ duration_s: durationSec, target_speed_mps: targetSpeedMps }),
+    });
+  },
+
+  acceptStaticPoint(): Promise<{
+    accepted: StaticCaptureResult;
+    waypoints: LocalWaypoint[];
+    point_count: number;
+  }> {
+    return requestJson("/api/path-recorder/accept-point", {
+      method: "POST",
+    });
+  },
+
+  stopPathRecorder(epsilonM = 1.0, targetSpeedMps = 0.8): Promise<PathRecordResult> {
+    return requestJson<PathRecordResult>("/api/path-recorder/stop", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ epsilon_m: epsilonM, target_speed_mps: targetSpeedMps }),
+    });
+  },
+
+  simplifyRecordedPath(epsilonM = 1.0, targetSpeedMps = 0.8): Promise<PathRecordResult> {
+    return requestJson<PathRecordResult>("/api/path-recorder/simplify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ epsilon_m: epsilonM, target_speed_mps: targetSpeedMps }),
+    });
+  },
+
+  sendPhoneGps(payload: PhoneGpsPayload): Promise<PhoneGpsIngestResponse> {
+    return requestJson<PhoneGpsIngestResponse>("/api/gps/phone", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getPhoneGpsStatus(): Promise<PhoneGpsStatus> {
+    return requestJson<PhoneGpsStatus>("/api/gps/phone/status");
   },
 };

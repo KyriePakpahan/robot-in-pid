@@ -27,6 +27,7 @@ class MqttTopics:
     CMD_MANUAL = TopicSpec("robot/cmd/manual", qos=0, retain=False)
     ACK = TopicSpec("robot/ack", qos=1, retain=False)
     HEARTBEAT = TopicSpec("robot/heartbeat", qos=0, retain=False)
+    GPS_EXT = TopicSpec("robot/gps/ext", qos=0, retain=False)
 
 
 class Settings(BaseSettings):
@@ -48,7 +49,7 @@ class Settings(BaseSettings):
     mqtt_client_id: str = "mecanum-backend"
     mqtt_username: Optional[str] = None
     mqtt_password: Optional[str] = None
-    mqtt_reconnect_interval_s: float = Field(default=2.0, gt=0.0)
+    mqtt_reconnect_interval_s: float = Field(default=1.0, gt=0.0)
 
     # Timing & Watchdog Contract 
     heartbeat_interval_s: float = Field(default=1.0, gt=0.0)

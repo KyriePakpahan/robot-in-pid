@@ -51,6 +51,7 @@ class RobotStatus(BaseModel):
     origin_lat: Optional[float] = None
     origin_lon: Optional[float] = None
     gps_mode: Optional[str] = None
+    wifi_rssi: Optional[int] = None
     manual_active: Optional[bool] = None
     fault_code: Optional[str] = None
     ts_ms: Optional[int] = None
@@ -147,6 +148,47 @@ class ManualCommand(BaseModel):
     vx: float
     vy: float
     wz: float
+
+
+class PathRecorderStartRequest(BaseModel):
+    mode: Literal["static", "continuous"] = "static"
+
+
+class PathRecorderCaptureRequest(BaseModel):
+    duration_s: float = Field(default=4.0, ge=0.2, le=15.0)
+    target_speed_mps: float = Field(default=0.8, gt=0.0, le=2.0)
+
+
+class PathRecorderStopRequest(BaseModel):
+    epsilon_m: float = Field(default=1.0, ge=0.05, le=10.0)
+    target_speed_mps: float = Field(default=0.8, gt=0.0, le=2.0)
+
+
+class PathRecorderSimplifyRequest(BaseModel):
+    epsilon_m: float = Field(default=1.0, ge=0.05, le=10.0)
+    target_speed_mps: float = Field(default=0.8, gt=0.0, le=2.0)
+
+
+class PhoneGpsPayload(BaseModel):
+    """incoming GPS fix from the phone browser (HTTPS Geolocation API)."""
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    accuracy_m: float = Field(..., gt=0.0, le=500.0)
+    speed_mps: Optional[float] = Field(default=None, ge=0.0, le=50.0)
+    heading_deg: Optional[float] = Field(default=None, ge=0.0, le=360.0)
+    ts_ms: Optional[int] = None
+
+
+class PhoneGpsStatus(BaseModel):
+    """live health summary of phone GPS stream."""
+    active: bool = False
+    accuracy_m: Optional[float] = None
+    hdop: Optional[float] = None
+    sats: Optional[int] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    age_ms: Optional[int] = None
+    fix_count: int = 0
 
 
 class WsEnvelope(BaseModel):

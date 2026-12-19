@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import json
 import logging
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -18,6 +19,7 @@ from pydantic import BaseModel, ValidationError
 from app.config import get_settings
 from app.database import Database
 from app.mqtt_bridge import MqttBridge
+from app.path_recorder import PathRecorderManager
 from app.recorder import TelemetryRecorder
 from app.route_importer import parse_route_file, resolve_waypoints_to_local_en
 from app.schemas import (
@@ -25,6 +27,11 @@ from app.schemas import (
     ManualCommandRequest,
     MissionCommand,
     MissionCommandRequest,
+    PathRecorderCaptureRequest,
+    PathRecorderSimplifyRequest,
+    PathRecorderStartRequest,
+    PathRecorderStopRequest,
+    PhoneGpsPayload,
     RouteCommand,
     RouteCreateRequest,
     Waypoint,
@@ -39,8 +46,15 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 settings = get_settings()
 db = Database(settings.sqlite_db_path)
 recorder = TelemetryRecorder(settings.exports_dir)
+path_recorder = PathRecorderManager()
 ws_manager = WebSocketManager()
-mqtt_bridge = MqttBridge(settings=settings, db=db, recorder=recorder, ws_manager=ws_manager)
+mqtt_bridge = MqttBridge(
+    settings=settings,
+    db=db,
+    recorder=recorder,
+    ws_manager=ws_manager,
+    path_recorder=path_recorder,
+)
 
 
 @asynccontextmanager
@@ -94,7 +108,29 @@ async def get_health() -> dict[str, Any]:
         "robot_status": mqtt_bridge.latest_status.model_dump(mode="json"),
         "ws_clients": ws_manager.active_count,
         "is_recording": recorder.is_recording,
+        "phone_gps": mqtt_bridge.get_phone_gps_status(),
     }
+
+
+PHONE_GPS_MAX_ACCURACY_M = 25.0
+
+
+@app.post("/api/gps/phone")
+async def ingest_phone_gps(payload: PhoneGpsPayload) -> dict[str, Any]:
+    if payload.accuracy_m > PHONE_GPS_MAX_ACCURACY_M:
+        return {
+            "accepted": False,
+            "reason": "low_accuracy",
+            "accuracy_m": round(payload.accuracy_m, 2),
+            "max_accuracy_m": PHONE_GPS_MAX_ACCURACY_M,
+            "status": mqtt_bridge.get_phone_gps_status(),
+        }
+    return await mqtt_bridge.publish_external_gps(payload)
+
+
+@app.get("/api/gps/phone/status")
+async def get_phone_gps_status() -> dict[str, Any]:
+    return mqtt_bridge.get_phone_gps_status()
 
 
 @app.get("/api/routes")
@@ -226,6 +262,72 @@ async def send_manual_command(payload: ManualCommandRequest) -> dict[str, Any]:
     return {"sent": True, "cmd_id": cmd.cmd_id}
 
 
+# ------------------------------------------------------------------
+# Teach-and-Repeat Path Recorder API (Static mean/stdev + Continuous RDP)
+# ------------------------------------------------------------------
+
+@app.get("/api/path-recorder/status")
+async def get_path_recorder_status() -> dict[str, Any]:
+    return path_recorder.status()
+
+
+@app.post("/api/path-recorder/start")
+async def start_path_recorder(
+    payload: Optional[PathRecorderStartRequest] = None,
+) -> dict[str, Any]:
+    if _is_robot_running():
+        raise HTTPException(status_code=409, detail="Cannot record path while robot is RUNNING.")
+    mode = payload.mode if payload else "static"
+    return path_recorder.start(mode)
+
+
+@app.post("/api/path-recorder/capture-point")
+async def capture_path_recorder_point(
+    payload: Optional[PathRecorderCaptureRequest] = None,
+) -> dict[str, Any]:
+    req = payload or PathRecorderCaptureRequest()
+    try:
+        return await path_recorder.capture_static_point(
+            duration_s=req.duration_s,
+            target_speed_mps=req.target_speed_mps,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/path-recorder/accept-point")
+async def accept_path_recorder_point() -> dict[str, Any]:
+    try:
+        return path_recorder.accept_static_point()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/path-recorder/stop")
+async def stop_path_recorder(
+    payload: Optional[PathRecorderStopRequest] = None,
+) -> dict[str, Any]:
+    req = payload or PathRecorderStopRequest()
+    return path_recorder.stop(
+        epsilon_m=req.epsilon_m,
+        target_speed_mps=req.target_speed_mps,
+    )
+
+
+@app.post("/api/path-recorder/simplify")
+async def simplify_recorded_path(
+    payload: Optional[PathRecorderSimplifyRequest] = None,
+) -> dict[str, Any]:
+    req = payload or PathRecorderSimplifyRequest()
+    try:
+        return path_recorder.simplify(
+            epsilon_m=req.epsilon_m,
+            target_speed_mps=req.target_speed_mps,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 # experimental endpoints for telemetry recording and metrics computation 
 
 @app.get("/api/experiments")
@@ -336,15 +438,39 @@ async def ws_live(websocket: WebSocket) -> None:
         )
         await websocket.send_text(initial.model_dump_json())
 
-        # just keep the connection open and ignore any messages from the client
+        # Accept low-latency manual drive frames over the already-open WebSocket (zero HTTP overhead)
         while True:
-            await websocket.receive_text()
+            raw_text = await websocket.receive_text()
+            try:
+                msg = json.loads(raw_text)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "manual":
+                try:
+                    req = ManualCommandRequest(
+                        vx=float(msg.get("vx", 0.0)),
+                        vy=float(msg.get("vy", 0.0)),
+                        wz=float(msg.get("wz", 0.0)),
+                    )
+                    cmd = ManualCommand(
+                        cmd_id=f"ws-{uuid.uuid4().hex[:8]}",
+                        vx=req.vx,
+                        vy=req.vy,
+                        wz=req.wz,
+                    )
+                    await mqtt_bridge.send_manual_command(cmd)
+                except (ValidationError, ValueError, TypeError, ConnectionError):
+                    pass
     except WebSocketDisconnect:
         pass
     finally:
-        await ws_manager.disconnect(websocket)
+        ws_manager.disconnect(websocket)
 
 
 # deliver builded React frontend if it exists, otherwise just serve FastAPI endpoints
 if settings.frontend_dist_dir.exists():
+    @app.get("/phone-gps")
+    async def serve_phone_gps_page() -> FileResponse:
+        return FileResponse(settings.frontend_dist_dir / "index.html")
+
     app.mount("/", StaticFiles(directory=settings.frontend_dist_dir, html=True), name="frontend")

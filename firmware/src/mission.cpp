@@ -55,7 +55,7 @@ MissionResult missionHandleAction(MissionAction a, const MissionInputs &in) {
         originLat = in.home.lat;
         originLon = in.home.lon;
       } else {
-        if (!in.cmpsReady) return no("CMPS12_NOT_READY");
+        if (cfg::REQUIRE_COMPASS_FOR_PATH && !in.cmpsReady) return no("CMPS12_NOT_READY");
         originLat = 0.0;
         originLon = 0.0;
       }
@@ -67,9 +67,10 @@ MissionResult missionHandleAction(MissionAction a, const MissionInputs &in) {
       if (state == S::IDLE) return no("NO_ROUTE");
       if (state != S::ROUTE_LOADED) return no("INVALID_STATE");
       if (!originSet) return no("ORIGIN_NOT_SET");
-      if (!in.cmpsReady) return no("CMPS12_NOT_READY");
+      if (cfg::REQUIRE_COMPASS_FOR_PATH && !in.cmpsReady) return no("CMPS12_NOT_READY");
       if (cfg::REQUIRE_GPS_FOR_PATH && in.gpsFix < 2) return no("GPS_NO_FIX");
       if (!cfg::PATH_FOLLOWING_ENABLED) return no("NAV_NOT_AVAILABLE");
+      faultCode[0] = 0;
       state = S::RUNNING;
       return ok();
 
@@ -81,6 +82,8 @@ MissionResult missionHandleAction(MissionAction a, const MissionInputs &in) {
     case MissionAction::RESUME:
       if (!isIn(state, {S::PAUSED, S::PAUSED_COMMS_LOSS})) return no("INVALID_STATE");
       if (!in.linkOk) return no("COMMS_LOST");
+      if (cfg::REQUIRE_COMPASS_FOR_PATH && !in.cmpsReady) return no("CMPS12_NOT_READY");
+      faultCode[0] = 0;
       state = S::RUNNING;
       return ok();
 
@@ -102,9 +105,22 @@ MissionResult missionLoadRoute(const Route &r) {
 }
 
 void missionTick(bool linkOk, bool cmpsReady) {
+  // Auto-resume HANYA untuk PAUSED_COMMS_LOSS saat sinyal MQTT pulih & kompas siap.
+  // PAUSED manual dari operator (laptop) tetap berhenti sampai operator klik Resume.
+  if (state == MissionState::PAUSED_COMMS_LOSS) {
+    if (linkOk && (!cfg::REQUIRE_COMPASS_FOR_PATH || cmpsReady)) {
+      state = MissionState::RUNNING;
+    }
+    return;
+  }
   if (state != MissionState::RUNNING) return;
   if (!linkOk) state = MissionState::PAUSED_COMMS_LOSS;
-  else if (!cmpsReady) enterFault("CMPS12_LOST");
+  else if (cfg::REQUIRE_COMPASS_FOR_PATH && !cmpsReady) {
+    // Pause aman (bisa di-Resume setelah CMPS12 pulih) alih-alih FAULT permanen.
+    strncpy(faultCode, "CMPS12_LOST", sizeof(faultCode) - 1);
+    faultCode[sizeof(faultCode) - 1] = 0;
+    state = MissionState::PAUSED;
+  }
 }
 
 bool missionManualAllowed() {

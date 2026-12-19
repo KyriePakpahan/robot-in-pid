@@ -6,7 +6,10 @@
 #include "ubx.h"
 
 static SemaphoreHandle_t mtx;
-static GpsData data = {0, 0, 99.9f, 0, 0, 0, 0};
+static GpsData data = {0, 0, 99.9f, 0, 0, 0.0f, 0.0f, false, 0, 0};
+static GpsData extData = {0, 0, 99.9f, 0, 0, 0.0f, 0.0f, false, 0, 0};
+static uint32_t extLastMs = 0;
+static bool ringFromExt = false;
 static GpsMode mode = GpsMode::OFF;
 static int gsaFix = 0;
 static uint32_t gsaMs = 0;
@@ -23,6 +26,7 @@ static HardwareSerial &uart = Serial2;
 
 const char *gpsModeName(GpsMode m) {
   switch (m) {
+    case GpsMode::PHONE_GPS: return "PHONE_GPS";
     case GpsMode::UBX_5HZ: return "UBX_5HZ";
     case GpsMode::NMEA_1HZ: return "NMEA_1HZ";
     default: return "OFF";
@@ -79,7 +83,8 @@ static bool probe(uint32_t baud, uint16_t ms) {
 
 static void nmeaOnlyGgaGsa() {
   uint8_t msg[16];
-  const uint8_t off[] = {NMEA_ID_GLL, NMEA_ID_GSV, NMEA_ID_VTG, NMEA_ID_RMC};
+  // Pertahankan GGA, GSA, dan RMC (untuk speed + Course Over Ground); matikan sisanya.
+  const uint8_t off[] = {NMEA_ID_GLL, NMEA_ID_GSV, NMEA_ID_VTG};
   for (uint8_t id : off) {
     sendUbx(msg, ubxCfgNmeaRate(id, 0, msg));
     waitAck(UBX_CLS_CFG, UBX_CFG_MSG, cfg::GPS_ACK_TIMEOUT_MS);
@@ -143,6 +148,19 @@ static void onSentence(const char *line, uint32_t now) {
       gsaFix = r.gsaFixType;
       gsaMs = now;
     }
+  } else if (r.kind == NmeaResult::RMC) {
+    if (r.rmcValid) {
+      data.speedMps = r.speedMps;
+      if (r.hasCog && r.speedMps >= cfg::GPS_COG_MIN_SPEED_MPS) {
+        data.cogDeg = r.cogDeg;
+        data.cogValid = true;
+      } else if (r.speedMps < cfg::GPS_COG_MIN_SPEED_MPS * 0.5f) {
+        data.cogValid = false;
+      }
+    } else {
+      data.speedMps = 0.0f;
+      data.cogValid = false;
+    }
   } else if (r.kind == NmeaResult::GGA) {
     bool gsaFresh = gsaMs != 0 && now - gsaMs < cfg::GPS_STALE_MS;
     // Jika GGA sudah menyatakan fix valid, jangan dinolkan oleh GSA < 2.
@@ -155,7 +173,13 @@ static void onSentence(const char *line, uint32_t now) {
     if (fix >= 2) {
       data.lat = r.lat;
       data.lon = r.lon;
-      if (r.hdop <= cfg::GPS_HDOP_MAX) {
+      bool extFresh = (extLastMs != 0 && (now - extLastMs) <= cfg::EXT_GPS_TIMEOUT_MS);
+      if (!cfg::GPS_STRICT_PHONE_MODE && !extFresh && r.hdop <= cfg::GPS_HDOP_MAX) {
+        if (ringFromExt) {
+          ringCount = 0;
+          ringHead = 0;
+          ringFromExt = false;
+        }
         ring[ringHead] = {r.lat, r.lon, now};
         ringHead = (ringHead + 1) % cfg::HOME_SAMPLES;
         if (ringCount < cfg::HOME_SAMPLES) ringCount++;
@@ -223,18 +247,73 @@ static void gpsTask(void *) {
 
 void gpsBegin() {
   mtx = xSemaphoreCreateMutex();
+  if (cfg::GPS_STRICT_PHONE_MODE) {
+    Serial.println("GPS mode: PHONE_GPS (strict external via robot/gps/ext, NEO-7M disabled)");
+    return;
+  }
   xTaskCreatePinnedToCore(gpsTask, "gps", cfg::GPS_TASK_STACK, nullptr, 1, nullptr, cfg::GPS_TASK_CORE);
 }
 
-GpsData gpsRead() {
+void gpsInjectExternal(double lat, double lon, float hdop, float speedMps,
+                       float cogDeg, bool cogValid, int satsEst, uint32_t now) {
+  if (!mtx) return;
   xSemaphoreTake(mtx, portMAX_DELAY);
-  GpsData d = data;
+  extData.fixType = 3;
+  extData.sats = satsEst;
+  extData.hdop = hdop;
+  extData.lat = lat;
+  extData.lon = lon;
+  extData.speedMps = speedMps;
+  extData.cogDeg = cogDeg;
+  extData.cogValid = cogValid;
+  extData.seq++;
+  extData.fixMs = now;
+  extLastMs = now;
+
+  if (hdop <= cfg::GPS_HDOP_MAX) {
+    if (!ringFromExt) {
+      ringCount = 0;
+      ringHead = 0;
+      ringFromExt = true;
+    }
+    ring[ringHead] = {lat, lon, now};
+    ringHead = (ringHead + 1) % cfg::HOME_SAMPLES;
+    if (ringCount < cfg::HOME_SAMPLES) ringCount++;
+  }
   xSemaphoreGive(mtx);
-  if (millis() - d.fixMs > cfg::GPS_STALE_MS) d.fixType = 0;    // data basi
+}
+
+bool gpsExternalActive(uint32_t now) {
+  if (!mtx) return false;
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  bool ok = (extLastMs != 0) && ((now - extLastMs) <= cfg::EXT_GPS_TIMEOUT_MS);
+  xSemaphoreGive(mtx);
+  return ok;
+}
+
+GpsData gpsRead() {
+  uint32_t now = millis();
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  bool extFresh = (extLastMs != 0) && ((now - extLastMs) <= cfg::EXT_GPS_TIMEOUT_MS);
+  GpsData d;
+  if (cfg::GPS_STRICT_PHONE_MODE) {
+    d = extData;
+    if (!extFresh) d.fixType = 0;
+  } else if (extFresh) {
+    d = extData;
+  } else {
+    d = data;
+    if (now - d.fixMs > cfg::GPS_STALE_MS) d.fixType = 0;    // data basi
+  }
+  xSemaphoreGive(mtx);
   return d;
 }
 
-GpsMode gpsMode() { return mode; }
+GpsMode gpsMode() {
+  if (gpsExternalActive(millis())) return GpsMode::PHONE_GPS;
+  if (cfg::GPS_STRICT_PHONE_MODE) return GpsMode::OFF;
+  return mode;
+}
 
 HomeFix gpsHomeFix() {
   GpsData d = gpsRead();
@@ -253,15 +332,45 @@ HomeFix gpsHomeFix() {
 
   const uint32_t windowMs =
       (mode == GpsMode::UBX_5HZ) ? cfg::HOME_WINDOW_UBX_MS : cfg::HOME_WINDOW_NMEA_MS;
-  double lat = 0, lon = 0;
+  double lat0 = 0, lon0 = 0;
   for (int i = 0; i < n; i++) {
     if (now - s[i].ms > windowMs) return {false, "GPS_UNSTABLE", 0, 0};
-    lat += s[i].lat;
-    lon += s[i].lon;
+    lat0 += s[i].lat;
+    lon0 += s[i].lon;
   }
-  lat /= n;
-  lon /= n;
-  for (int i = 0; i < n; i++)
-    if (distanceM(lat, lon, s[i].lat, s[i].lon) > cfg::HOME_MAX_SPREAD_M) return {false, "GPS_UNSTABLE", 0, 0};
+  lat0 /= n;
+  lon0 /= n;
+
+  // Sigma-clipping (> HOME_SIGMA_CLIP * stdev) agar 1 outlier tidak menggeser atau menolak SET_HOME.
+  float dists[cfg::HOME_SAMPLES];
+  float sumSq = 0.0f;
+  for (int i = 0; i < n; i++) {
+    dists[i] = distanceM(lat0, lon0, s[i].lat, s[i].lon);
+    sumSq += dists[i] * dists[i];
+  }
+  float stdev = sqrtf(sumSq / n);
+  float clipLimit = fmaxf(cfg::HOME_SIGMA_CLIP * stdev, 0.5f);
+
+  double lat = 0, lon = 0;
+  int kept = 0;
+  bool keep[cfg::HOME_SAMPLES];
+  for (int i = 0; i < n; i++) {
+    keep[i] = (dists[i] <= clipLimit);
+    if (keep[i]) {
+      lat += s[i].lat;
+      lon += s[i].lon;
+      kept++;
+    }
+  }
+  int minKept = (cfg::HOME_SAMPLES >= 4) ? 3 : 2;
+  if (kept < minKept) return {false, "GPS_UNSTABLE", 0, 0};
+  lat /= kept;
+  lon /= kept;
+
+  for (int i = 0; i < n; i++) {
+    if (keep[i] && distanceM(lat, lon, s[i].lat, s[i].lon) > cfg::HOME_MAX_SPREAD_M) {
+      return {false, "GPS_UNSTABLE", 0, 0};
+    }
+  }
   return {true, nullptr, lat, lon};
 }

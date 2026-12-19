@@ -1,18 +1,29 @@
-import React, { useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Plus, Trash2 } from "lucide-react";
+import React, { useState } from "react";
+import { ArrowLeft, ArrowUpRight, Plus, Radio, Trash2 } from "lucide-react";
+import type { LiveTelemetryStore, TelemetryListener } from "../hooks/useLiveSocket";
+import type { UsePhoneGpsResult } from "../hooks/usePhoneGps";
 import {
   formatRunTimestamp,
   type AppView,
   type ExperimentRecord,
   type LocalWaypoint,
+  type RawTrailPoint,
+  type RobotStatus,
   type RouteRecord,
 } from "../types/telemetry";
 import { api } from "../services/api";
+import { HOME_WP, RouteMapGridEditor } from "./RouteMapGridEditor";
+import { RecordPathModal } from "./RecordPathModal";
 
 interface RoutesAndRunsViewProps {
   routes: RouteRecord[];
   experiments: ExperimentRecord[];
   activeRouteId: string | null;
+  robotStatus: RobotStatus;
+  phoneGps: UsePhoneGpsResult;
+  sendWsManual: (vx: number, vy: number, wz: number) => boolean;
+  storeRef: React.MutableRefObject<LiveTelemetryStore>;
+  subscribeTelemetry: (listener: TelemetryListener) => () => void;
   isRobotRunning: boolean;
   isRecording: boolean;
   onSwitchView: (view: AppView) => void;
@@ -72,6 +83,11 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
   routes,
   experiments,
   activeRouteId,
+  robotStatus,
+  phoneGps,
+  sendWsManual,
+  storeRef,
+  subscribeTelemetry,
   isRobotRunning,
   isRecording,
   onSwitchView,
@@ -86,70 +102,81 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
   const [preset, setPreset] = useState<PresetId>("square");
   const [routeName, setRouteName] = useState(PRESETS.square.name);
   const [waypoints, setWaypoints] = useState<LocalWaypoint[]>(PRESETS.square.points);
-  const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [rawTrail, setRawTrail] = useState<RawTrailPoint[]>([]);
+  const [recordModalOpen, setRecordModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [viewCenter, setViewCenter] = useState({ e: 5, n: 5 });
+  const [halfSpanE, setHalfSpanE] = useState(18);
 
-  // Coordinate space for interactive SVG editor: East [-4..24], North [-4..16]
-  const minE = -4;
-  const maxE = 24;
-  const minN = -3;
-  const maxN = 15;
-  const vbW = 680;
-  const vbH = 310;
-
-  const toSvgX = (e: number) => ((e - minE) / (maxE - minE)) * vbW;
-  const toSvgY = (n: number) => vbH - ((n - minN) / (maxN - minN)) * vbH;
-
-  const clientToMeters = (clientX: number, clientY: number): { east: number; north: number } | null => {
-    const svg = svgRef.current;
-    if (!svg) return null;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return null;
-    const sx = ((clientX - rect.left) / rect.width) * vbW;
-    const sy = ((clientY - rect.top) / rect.height) * vbH;
-    const east = minE + (sx / vbW) * (maxE - minE);
-    const north = minN + ((vbH - sy) / vbH) * (maxN - minN);
-    return {
-      east: Math.round(Math.max(minE + 1, Math.min(maxE - 1, east)) * 2) / 2,
-      north: Math.round(Math.max(minN + 1, Math.min(maxN - 1, north)) * 2) / 2,
-    };
+  const recenterGrid = (e = 0, n = 0, span = 20) => {
+    setViewCenter({ e, n });
+    setHalfSpanE(span);
   };
 
   const applyPreset = (id: Exclude<PresetId, "custom">) => {
     setPreset(id);
     setRouteName(PRESETS[id].name);
-    setWaypoints(PRESETS[id].points.map((p) => ({ ...p })));
+    setRawTrail([]);
+    const pts = PRESETS[id].points.map((p) => ({ ...p }));
+    setWaypoints(pts);
+    if (id === "straight") {
+      recenterGrid(10, 0, 16);
+    } else {
+      recenterGrid(5, 5, 18);
+    }
   };
 
-  const handleCanvasClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (draggingIdx !== null) return;
-    if ((e.target as HTMLElement).dataset.wpNode === "true") return;
-    const pos = clientToMeters(e.clientX, e.clientY);
-    if (!pos) return;
+  const handleAddWaypoint = (east: number, north: number) => {
     setPreset("custom");
-    setWaypoints((prev) => [
-      ...prev,
-      {
-        wp_id: prev.length + 1,
-        east_m: pos.east,
-        north_m: pos.north,
-        target_speed_mps: 0.9,
-      },
-    ]);
+    setWaypoints((prev) => {
+      const base = prev.length === 0 ? [{ ...HOME_WP }] : prev;
+      return [
+        ...base,
+        {
+          wp_id: base.length + 1,
+          east_m: east,
+          north_m: north,
+          target_speed_mps: 0.9,
+        },
+      ];
+    });
   };
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (draggingIdx === null) return;
-    const pos = clientToMeters(e.clientX, e.clientY);
-    if (!pos) return;
+  const handleMoveWaypoint = (idx: number, east: number, north: number) => {
+    if (idx === 0) return;
     setPreset("custom");
     setWaypoints((prev) =>
-      prev.map((wp, idx) =>
-        idx === draggingIdx ? { ...wp, east_m: pos.east, north_m: pos.north } : wp
+      prev.map((wp, i) => (i === idx ? { ...wp, east_m: east, north_m: north } : wp))
+    );
+  };
+
+  const handleApplyRecordedPath = (
+    recordedWps: LocalWaypoint[],
+    recordedRaw: RawTrailPoint[],
+    suggestedName: string
+  ) => {
+    setPreset("custom");
+    setRouteName(suggestedName);
+    setWaypoints(
+      recordedWps.map((wp, idx) =>
+        idx === 0 ? { ...wp, wp_id: 1, east_m: 0, north_m: 0 } : { ...wp, wp_id: idx + 1 }
       )
     );
+    setRawTrail(recordedRaw);
+    if (recordedWps.length > 0) {
+      const es = recordedWps.map((w) => w.east_m);
+      const ns = recordedWps.map((w) => w.north_m);
+      const minE = Math.min(...es);
+      const maxE = Math.max(...es);
+      const minN = Math.min(...ns);
+      const maxN = Math.max(...ns);
+      recenterGrid(
+        (minE + maxE) / 2,
+        (minN + maxN) / 2,
+        Math.max(10, Math.ceil(Math.max(maxE - minE, (maxN - minN) * 2) * 0.7))
+      );
+    }
   };
 
   const handleSpeedChange = (idx: number, speed: number) => {
@@ -160,28 +187,31 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
   };
 
   const removeWaypoint = (idx: number) => {
+    if (idx === 0) return; // WP1 is always locked at Home (0, 0)
     setPreset("custom");
     setWaypoints((prev) =>
       prev
         .filter((_, i) => i !== idx)
-        .map((wp, newIdx) => ({ ...wp, wp_id: newIdx + 1 }))
+        .map((wp, newIdx) =>
+          newIdx === 0 ? { ...wp, wp_id: 1, east_m: 0, north_m: 0 } : { ...wp, wp_id: newIdx + 1 }
+        )
     );
   };
 
   const handleSave = async (autoUpload: boolean) => {
-    if (waypoints.length === 0 || !routeName.trim()) return;
+    if (waypoints.length < 2 || !routeName.trim()) return;
     setSaving(true);
     try {
-      await onSaveNewRoute(routeName.trim(), waypoints, autoUpload);
+      const normalized = waypoints.map((wp, idx) =>
+        idx === 0 ? { ...wp, wp_id: 1, east_m: 0, north_m: 0 } : { ...wp, wp_id: idx + 1 }
+      );
+      await onSaveNewRoute(routeName.trim(), normalized, autoUpload);
     } finally {
       setSaving(false);
     }
   };
 
   const routeNameById = new Map(routes.map((r) => [r.id, r.name]));
-
-  // Polyline string for SVG
-  const polyPoints = waypoints.map((wp) => `${toSvgX(wp.east_m)},${toSvgY(wp.north_m)}`).join(" ");
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 py-4 lg:px-9 lg:py-9 min-h-[100dvh]">
@@ -248,9 +278,20 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
                 ))}
                 <button
                   type="button"
+                  disabled={isRobotRunning}
+                  onClick={() => setRecordModalOpen(true)}
+                  className="sourcio-press rounded-full bg-[#DBFF33] px-4 py-1.5 text-[12px] font-bold text-[#111318] flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Radio className="h-3.5 w-3.5" />
+                  Record
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setPreset("custom");
-                    setWaypoints([]);
+                    setRawTrail([]);
+                    setWaypoints([{ ...HOME_WP }]);
+                    recenterGrid(0, 0, 20);
                   }}
                   className="sourcio-press rounded-full bg-[#FFF1F2] px-4 py-1.5 text-[12px] font-semibold text-[#BE123C] hover:bg-[#FFE4E6]"
                 >
@@ -259,117 +300,36 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
               </div>
             </div>
 
-            {/* Interactive 2D Grid Canvas */}
-            <div className="relative overflow-hidden rounded-[24px] bg-[#F5F6F8] select-none">
-              <svg
-                ref={svgRef}
-                viewBox={`0 0 ${vbW} ${vbH}`}
-                className="w-full h-[250px] lg:h-[310px] block touch-none cursor-crosshair"
-                onClick={handleCanvasClick}
-                onPointerMove={handlePointerMove}
-                onPointerUp={() => setDraggingIdx(null)}
-                onPointerLeave={() => setDraggingIdx(null)}
-                role="application"
-                aria-label="Interactive route waypoint canvas"
-              >
-                {/* Grid lines every 5m */}
-                {[-5, 0, 5, 10, 15, 20].map((e) => (
-                  <line
-                    key={`gx-${e}`}
-                    x1={toSvgX(e)}
-                    y1={0}
-                    x2={toSvgX(e)}
-                    y2={vbH}
-                    stroke="#E2E6EA"
-                    strokeWidth={e === 0 ? 1.5 : 1}
-                  />
-                ))}
-                {[0, 5, 10, 15].map((n) => (
-                  <line
-                    key={`gy-${n}`}
-                    x1={0}
-                    y1={toSvgY(n)}
-                    x2={vbW}
-                    y2={toSvgY(n)}
-                    stroke="#E2E6EA"
-                    strokeWidth={n === 0 ? 1.5 : 1}
-                  />
-                ))}
-
-                {/* Filled translucent area when >= 3 points */}
-                {waypoints.length >= 3 && (
-                  <polygon points={polyPoints} fill="rgba(59, 82, 212, 0.06)" />
-                )}
-
-                {/* Connecting path */}
-                {waypoints.length >= 2 && (
-                  <polyline
-                    points={polyPoints}
-                    fill="none"
-                    stroke="#3B52D4"
-                    strokeWidth={2.4}
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                  />
-                )}
-
-                {/* Draggable numbered waypoint nodes */}
-                {waypoints.map((wp, idx) => {
-                  const cx = toSvgX(wp.east_m);
-                  const cy = toSvgY(wp.north_m);
-                  return (
-                    <g
-                      key={wp.wp_id}
-                      data-wp-node="true"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        setDraggingIdx(idx);
-                      }}
-                      className="cursor-grab active:cursor-grabbing"
-                    >
-                      <circle
-                        data-wp-node="true"
-                        cx={cx}
-                        cy={cy}
-                        r={13}
-                        fill="#111318"
-                      />
-                      <text
-                        data-wp-node="true"
-                        x={cx}
-                        y={cy + 4}
-                        textAnchor="middle"
-                        fill="#DBFF33"
-                        fontSize="12"
-                        fontWeight="700"
-                        fontFamily="Plus Jakarta Sans, sans-serif"
-                      >
-                        {wp.wp_id}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
-
-              <span className="pointer-events-none absolute bottom-3 left-4 text-[12px] font-medium text-[#59626E]">
-                Tap grid to add point | Drag to adjust
-              </span>
-            </div>
+            {/* Merged Map + 4-Quadrant Metric Grid Editor */}
+            <RouteMapGridEditor
+              waypoints={waypoints}
+              rawTrail={rawTrail}
+              robotStatus={robotStatus}
+              storeRef={storeRef}
+              subscribeTelemetry={subscribeTelemetry}
+              viewCenter={viewCenter}
+              halfSpanE={halfSpanE}
+              onViewChange={(c, s) => {
+                setViewCenter(c);
+                setHalfSpanE(s);
+              }}
+              onAddWaypoint={handleAddWaypoint}
+              onMoveWaypoint={handleMoveWaypoint}
+            />
 
             {/* Waypoint Capsule List */}
             <div className="mt-4 flex flex-col gap-2 max-h-[212px] overflow-y-auto thin-scroll pr-1">
-              {waypoints.length === 0 ? (
-                <div className="rounded-full bg-[#F5F6F8] px-5 py-3 text-[13px] font-medium text-[#59626E]">
-                  No waypoints yet | Tap grid or choose a preset above
-                </div>
-              ) : (
-                waypoints.map((wp, idx) => (
+              {waypoints.map((wp, idx) => {
+                const isHome = idx === 0;
+                return (
                   <div
                     key={wp.wp_id}
                     className="rounded-full bg-[#F5F6F8] px-5 py-2.5 flex items-center justify-between gap-3 text-[13px] font-semibold text-[#111318] tabular-nums"
                   >
                     <span className="truncate">
-                      #{wp.wp_id} | {wp.east_m} m, {wp.north_m} m | {wp.target_speed_mps.toFixed(1)} m/s
+                      {isHome
+                        ? `#1 | Home (0, 0) | ${wp.target_speed_mps.toFixed(1)} m/s`
+                        : `#${wp.wp_id} | ${wp.east_m} m, ${wp.north_m} m | ${wp.target_speed_mps.toFixed(1)} m/s`}
                     </span>
                     <div className="flex items-center gap-2 shrink-0">
                       <label className="sr-only" htmlFor={`wp-speed-${wp.wp_id}`}>
@@ -385,17 +345,28 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
                         onChange={(e) => handleSpeedChange(idx, parseFloat(e.target.value))}
                         className="w-16 rounded-full bg-white px-2.5 py-1 text-center text-[12px] font-semibold text-[#111318] tabular-nums"
                       />
-                      <button
-                        type="button"
-                        onClick={() => removeWaypoint(idx)}
-                        aria-label={`Remove point ${wp.wp_id}`}
-                        className="sourcio-press h-8 w-8 rounded-full bg-white text-[#59626E] hover:text-[#BE123C] flex items-center justify-center"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {isHome ? (
+                        <span className="rounded-full bg-[#DBFF33] px-3 py-1 text-[11px] font-bold text-[#111318]">
+                          Home
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => removeWaypoint(idx)}
+                          aria-label={`Remove point ${wp.wp_id}`}
+                          className="sourcio-press h-8 w-8 rounded-full bg-white text-[#59626E] hover:text-[#BE123C] flex items-center justify-center"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                ))
+                );
+              })}
+              {waypoints.length < 2 && (
+                <div className="rounded-full bg-[#F5F6F8] px-5 py-2.5 text-[12px] font-medium text-[#59626E]">
+                  Tap any quadrant on the grid to add point #2
+                </div>
               )}
             </div>
 
@@ -415,7 +386,7 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
               <div className="flex items-center gap-2.5">
                 <button
                   type="button"
-                  disabled={saving || waypoints.length === 0 || !routeName.trim()}
+                  disabled={saving || waypoints.length < 2 || !routeName.trim()}
                   onClick={() => void handleSave(false)}
                   className="sourcio-press flex-1 sm:flex-none h-[50px] rounded-full bg-[#DBFF33] px-7 text-[14px] font-bold text-[#111318] disabled:opacity-50"
                 >
@@ -423,7 +394,7 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={saving || isRobotRunning || waypoints.length === 0 || !routeName.trim()}
+                  disabled={saving || isRobotRunning || waypoints.length < 2 || !routeName.trim()}
                   onClick={() => void handleSave(true)}
                   className="sourcio-press flex-1 sm:flex-none h-[50px] rounded-full bg-[#111318] px-7 text-[14px] font-bold text-white disabled:opacity-50"
                 >
@@ -658,6 +629,17 @@ export const RoutesAndRunsView: React.FC<RoutesAndRunsViewProps> = ({
           </section>
         </div>
       </div>
+
+      <RecordPathModal
+        open={recordModalOpen}
+        robotStatus={robotStatus}
+        phoneGps={phoneGps}
+        sendWsManual={sendWsManual}
+        storeRef={storeRef}
+        subscribeTelemetry={subscribeTelemetry}
+        onClose={() => setRecordModalOpen(false)}
+        onApplyRecordedPath={handleApplyRecordedPath}
+      />
     </div>
   );
 };

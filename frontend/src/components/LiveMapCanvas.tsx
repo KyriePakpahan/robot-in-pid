@@ -177,13 +177,31 @@ export const LiveMapCanvas: React.FC<LiveMapCanvasProps> = ({
       }
       ctx.stroke();
 
-      // Axis labels (clean, non-compact)
+      // Emphasize East=0 & North=0 axes for 4-quadrant clarity
+      ctx.strokeStyle = "#CBD3DC";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      if (minE <= 0 && maxE >= 0) {
+        const x0 = toX(0);
+        ctx.moveTo(x0, 0);
+        ctx.lineTo(x0, h);
+      }
+      if (minN <= 0 && maxN >= 0) {
+        const y0 = toY(0);
+        ctx.moveTo(0, y0);
+        ctx.lineTo(w, y0);
+      }
+      ctx.stroke();
+
+      // Axis labels (clean, non-compact, sign-safe across all 4 quadrants)
       if (!compact) {
         ctx.font = '500 12px "Plus Jakarta Sans", sans-serif';
         ctx.fillStyle = "#59626E";
-        ctx.fillText("0,0 Home", Math.max(10, toX(0) - 54), Math.min(h - 10, toY(0) - 8));
-        ctx.fillText(`+${Math.round(maxN)}m N`, 12, 24);
-        ctx.fillText(`+${Math.round(maxE)}m E`, w - 58, h - 12);
+        ctx.fillText("0,0 Home", Math.min(w - 64, Math.max(10, toX(0) - 54)), Math.min(h - 10, Math.max(22, toY(0) - 8)));
+        const nTop = Math.round(maxN);
+        const eRight = Math.round(maxE);
+        ctx.fillText(`${nTop >= 0 ? "+" : ""}${nTop}m N`, 12, 24);
+        ctx.fillText(`${eRight >= 0 ? "+" : ""}${eRight}m E`, w - 64, h - 12);
       }
 
       // Target Route Polyline (#3B52D4 + soft translucent fill if >= 3 pts)

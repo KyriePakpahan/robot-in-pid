@@ -50,7 +50,10 @@ void motorsDriveNormalized(const float u[cfg::WHEEL_COUNT]) {
     float a = fabsf(u[i]);
     if (a < 0.001f) { pwm[i] = 0; continue; }
     a = min(a, 1.0f);
-    int p = cfg::PWM_MIN_START + (int)(a * (cfg::PWM_LIMIT - cfg::PWM_MIN_START));
+    // Terapkan WHEEL_GAIN setelah pemetaan PWM agar gain > 1.0 (misal RL 1.20) tidak terpotong di PWM_LIMIT.
+    float basePwm = cfg::PWM_MIN_START + a * (cfg::PWM_LIMIT - cfg::PWM_MIN_START);
+    int p = (int)(basePwm * cfg::WHEEL_GAIN[i] + 0.5f);
+    p = constrain(p, cfg::PWM_MIN_START, cfg::PWM_GAIN_CEILING);
     pwm[i] = u[i] < 0 ? -p : p;
   }
   motorsDrivePwm(pwm);

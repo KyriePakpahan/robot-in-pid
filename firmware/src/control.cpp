@@ -18,12 +18,15 @@ static bool manualActive = false;
 static uint32_t lastManualMs = 0;
 static uint32_t lastRejectAckMs = 0;
 
-// ---- Heading-hold ----
+// ---- Heading-hold PID ----
 static float lockTarget = -1;      // -1 = belum ada target
 static float prevErr = 0;
+static float headingInt = 0;
 
 // ---- Keadaan siklus ----
 static uint32_t lastStepMs = 0;
+static TickType_t lastWakeTick = 0;
+static BodyCmd lastAppliedCmd = {0, 0, 0};
 static float prevHeading = 0;
 static float yawRate = 0;
 static Snapshot snap;
@@ -36,16 +39,23 @@ static float wrap180(float a) {
   return a;
 }
 
-static void holdReset() { lockTarget = -1; prevErr = 0; }
+static void holdReset() { lockTarget = -1; prevErr = 0; headingInt = 0; }
 
 // Koreksi wz (+ = berlawanan jarum jam) untuk menjaga arah saat bergerak lurus. Bearing CMPS12
 // naik searah jarum jam, jadi error positif berarti robot harus berputar searah jarum jam (wz negatif).
 static float headingHoldWz(float heading, float dt) {
   if (lockTarget < 0) lockTarget = heading;
   float err = wrap180(lockTarget - heading);
+  if (fabsf(err) <= cfg::COMPASS_YAW_DEADBAND_DEG) {
+    // Bekukan integral di dalam deadband dan tetap pertahankan bias wz untuk melawan bias motor RL.
+    prevErr = err;
+    float wzBias = -(cfg::HEADING_KI * headingInt) / 255.0f;
+    return constrain(wzBias, -cfg::HEADING_HOLD_MAX, cfg::HEADING_HOLD_MAX);
+  }
+  headingInt = constrain(headingInt + err * dt, -cfg::HEADING_I_MAX, cfg::HEADING_I_MAX);
   float dErr = (err - prevErr) * (cfg::HEADING_KD_REF_S / dt);   // setara per 10 ms seperti robot lama
   prevErr = err;
-  float rotPwm = cfg::HEADING_KP * err + cfg::HEADING_KD * dErr;
+  float rotPwm = cfg::HEADING_KP * err + cfg::HEADING_KI * headingInt + cfg::HEADING_KD * dErr;
   float wz = -rotPwm / 255.0f;
   return constrain(wz, -cfg::HEADING_HOLD_MAX, cfg::HEADING_HOLD_MAX);
 }
@@ -53,6 +63,7 @@ static float headingHoldWz(float heading, float dt) {
 static void haltAll() {
   manualActive = false;
   manualTarget = {0, 0, 0};
+  lastAppliedCmd = {0, 0, 0};
   holdReset();
   slewReset();
   for (auto &p : wheelPid) p.reset();
@@ -99,9 +110,9 @@ static void handleCommand(const Command &c, uint32_t now) {
       if (c.action == MissionAction::SET_HOME && cfg::REQUIRE_GPS_FOR_PATH) in.home = gpsHomeFix();
       MissionResult r = missionHandleAction(c.action, in);
       if (r.accepted && c.action == MissionAction::START) {
-        pathFollowerStart(missionRoute(), false);
+        pathFollowerStart(missionRoute(), localizationPose(now), false);
       } else if (r.accepted && c.action == MissionAction::RESUME) {
-        pathFollowerStart(missionRoute(), true);
+        pathFollowerStart(missionRoute(), localizationPose(now), true);
       }
       postAck(c.cmdId, r.accepted, r.reason);
       break;
@@ -155,16 +166,29 @@ static void updateStatus(uint32_t now, float dt) {
     snap.poseValid = p.valid;
     snap.east_m = p.east_m;
     snap.north_m = p.north_m;
-    snap.waypointId = 0;
-    snap.cteValid = false;
-    snap.cte_m = 0.0f;
+    snap.waypointId = pathFollowerWaypointId();
+    snap.cteValid = (snap.state == MissionState::RUNNING && p.valid);
+    snap.cte_m = pathFollowerCte();
   }
   snap.manualActive = manualActive;
   strncpy(snap.faultCode, missionFaultCode(), sizeof(snap.faultCode) - 1);
 
-  float h = compassHeading();
+  float h = 0.0f;
+  if (snap.cmpsReady) {
+    h = compassHeading();
+    snap.headingValid = true;
+  } else if (pathFollowerCogValid()) {
+    h = pathFollowerCog();
+    snap.headingValid = true;
+  } else if (g.cogValid) {
+    h = g.cogDeg;
+    snap.headingValid = true;
+  } else {
+    snap.headingValid = false;
+  }
   snap.heading_deg = h;
-  if (dt > 0) yawRate += 0.2f * (wrap180(h - prevHeading) / dt - yawRate);
+  if (snap.headingValid && dt > 0) yawRate += 0.2f * (wrap180(h - prevHeading) / dt - yawRate);
+  else yawRate = 0.0f;
   prevHeading = h;
   snap.yawRate_dps = yawRate;
 
@@ -185,18 +209,21 @@ void controlBegin() {
   snap.state = MissionState::IDLE;
   snap.statusVersion = 1;
   lastStepMs = millis();
+  lastWakeTick = xTaskGetTickCount();
+  lastAppliedCmd = {0, 0, 0};
 }
 
 void controlStep() {
+  vTaskDelayUntil(&lastWakeTick, pdMS_TO_TICKS(cfg::CONTROL_PERIOD_MS));
   uint32_t now = millis();
-  if (now - lastStepMs < cfg::CONTROL_PERIOD_MS) { delay(1); return; }
   float dt = (now - lastStepMs) / 1000.0f;
+  if (dt <= 0.0f || dt > 0.25f) dt = cfg::CONTROL_PERIOD_MS / 1000.0f;
   lastStepMs = now;
 
-  compassUpdate();
+  compassUpdate(lastAppliedCmd.wz);
   encoderUpdate(dt);
 
-  // Titik asal baru (SET_HOME) mereset estimasi; fix GPS baru difusikan ke estimasi posisi.
+  // Titik asal baru (SET_HOME) mereset estimasi; prediksi 50 Hz + koreksi GPS difusikan ke estimasi posisi.
   if (missionOriginVersion() != seenOriginVersion) {
     seenOriginVersion = missionOriginVersion();
     double oLat, oLon;
@@ -204,7 +231,12 @@ void controlStep() {
     localizationSetOrigin(oLat, oLon);
     pathFollowerReset(compassHeading());
   }
-  localizationUpdate(gpsRead(), now);
+  if (compassReady() && (missionState() == MissionState::RUNNING || manualActive)) {
+    localizationPredict(lastAppliedCmd, compassHeading(), dt);
+  }
+  bool zuptActive = (missionState() == MissionState::RUNNING) &&
+                    (fabsf(lastAppliedCmd.vx) < 0.02f && fabsf(lastAppliedCmd.vy) < 0.02f);
+  localizationUpdate(gpsRead(), lastAppliedCmd, zuptActive, now);
 
   // Perintah masuk dari task komunikasi.
   Command c;
@@ -213,19 +245,23 @@ void controlStep() {
     delete c.route;    // nullptr kecuali untuk ROUTE; delete nullptr aman
   }
 
-  // Watchdog: komunikasi (RUNNING), sensor, dan perintah manual.
+  // Watchdog: komunikasi (RUNNING & auto-resume PAUSED_COMMS_LOSS), sensor, dan perintah manual.
   MissionState before = missionState();
   missionTick(linkOk(now), compassReady());
-  if (missionState() != before && !missionManualAllowed()) haltAll();
+  if (missionState() != before && missionState() != MissionState::RUNNING && !missionManualAllowed()) haltAll();
 
   if (manualActive && (now - lastManualMs > cfg::MANUAL_WATCHDOG_MS || !missionManualAllowed())) {
     haltAll();     // perintah manual tidak boleh tertinggal aktif
   }
 
   // Target kecepatan bodi.
+  GpsData gpsNow = gpsRead();
   BodyCmd target = {0, 0, 0};
   if (missionState() == MissionState::RUNNING) {
-    PathStepResult step = pathFollowerStep(missionRoute(), compassHeading(), dt);
+    PathStepResult step = cfg::REQUIRE_GPS_FOR_PATH
+                              ? pathFollowerStepGps(missionRoute(), localizationPose(now), gpsNow,
+                                                    compassReady(), compassHeading(), now, dt)
+                              : pathFollowerStepDeadReckoning(missionRoute(), compassHeading(), dt);
     if (step.completed) {
       missionComplete();
       haltAll();
@@ -241,6 +277,7 @@ void controlStep() {
   }
 
   BodyCmd cmd = slewLimit(target, dt);
+  lastAppliedCmd = cmd;
   if (!cfg::REQUIRE_GPS_FOR_PATH && missionState() == MissionState::RUNNING) {
     pathFollowerIntegrate(cmd, compassHeading(), dt);
   }
@@ -262,7 +299,15 @@ void controlStep() {
     motorsDriveNormalized(u);
   }
 
-  if (!cfg::REQUIRE_GPS_FOR_PATH) {
+  if (cfg::REQUIRE_GPS_FOR_PATH) {
+    snap.targetVx = target.vx * cfg::GPS_CRUISE_SPEED_MPS;
+    snap.targetVy = target.vy * cfg::GPS_CRUISE_SPEED_MPS;
+    snap.targetWz = target.wz;
+    snap.measVelValid = (gpsNow.fixType >= 2);
+    snap.measVx = gpsNow.speedMps;
+    snap.measVy = 0.0f;
+    snap.measWz = cmd.wz;
+  } else {
     snap.targetVx = target.vx * cfg::OPENLOOP_MAX_SPEED_MPS;
     snap.targetVy = target.vy * cfg::OPENLOOP_MAX_SPEED_MPS;
     snap.targetWz = target.wz;
@@ -270,11 +315,6 @@ void controlStep() {
     snap.measVx = cmd.vx * cfg::OPENLOOP_MAX_SPEED_MPS;
     snap.measVy = cmd.vy * cfg::OPENLOOP_MAX_SPEED_MPS;
     snap.measWz = cmd.wz;
-  } else {
-    snap.targetVx = cmd.vx;
-    snap.targetVy = cmd.vy;
-    snap.targetWz = cmd.wz;
-    snap.measVelValid = false;
   }
   updateStatus(now, dt);
 }

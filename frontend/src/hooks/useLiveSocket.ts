@@ -87,6 +87,7 @@ export interface UseLiveSocketResult {
   reconnect: () => void;
   refreshHealth: () => Promise<void>;
   setRecordingHint: (recording: boolean) => void;
+  sendWsManual: (vx: number, vy: number, wz: number) => boolean;
 }
 
 export function useLiveSocket(onAck?: (ack: RobotAck) => void): UseLiveSocketResult {
@@ -290,6 +291,17 @@ export function useLiveSocket(onAck?: (ack: RobotAck) => void): UseLiveSocketRes
     void refreshHealth();
   }, [connect, refreshHealth]);
 
+  const sendWsManual = useCallback((vx: number, vy: number, wz: number): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify({ type: "manual", vx, vy, wz }));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   return {
     wsConnected,
     brokerConnected,
@@ -304,5 +316,6 @@ export function useLiveSocket(onAck?: (ack: RobotAck) => void): UseLiveSocketRes
     reconnect,
     refreshHealth,
     setRecordingHint: setIsRecording,
+    sendWsManual,
   };
 }

@@ -28,3 +28,14 @@ frontend/dist/
 firmware/.pio/
 firmware/include/secrets.h
 tools/gps-test/.pio/
+
+# Local self-signed HTTPS certs
+deploy/certs/
+
+backend/pytest.ini
+backend/scripts/
+backend/tests/
+docs/design/
+docs/superpowers/
+firmware/tools/cmps12_debug.cpp
+portfolio-video/

@@ -9,15 +9,19 @@ namespace cfg {
 
 constexpr unsigned long SERIAL_BAUD = 115200;
 
-// ---- I2C & kompas CMPS12 (slot sensor BMI160 pada PCB) ----
-// Konfigurasi robot lama (CMPS12 di J13 / GPIO21). PRD dan slot sensor PCB memakai GPIO18.
+// ---- I2C & kompas CMPS12 (slot sensor PCB: SDA=GPIO32, SCL=GPIO18) ----
 constexpr int      I2C_SDA = 32;
-constexpr int      I2C_SCL = 21;
-constexpr uint32_t I2C_CLOCK_HZ = 100000;
+constexpr int      I2C_SCL = 18;
+constexpr uint32_t I2C_CLOCK_HZ = 50000;       // 50 kHz lebih kebal noise MINI560 & clock stretching BNO055/CMPS12
 constexpr uint8_t  CMPS12_ADDR = 0x60;
+constexpr uint8_t  CMPS12_REG_SW_VER = 0;      // revisi firmware CMPS12 (1 byte)
 constexpr uint8_t  CMPS12_REG_BEARING16 = 2;   // bearing 16-bit, satuan 0.1 derajat
+constexpr uint8_t  CMPS12_REG_CAL = 30;        // status kalibrasi S/G/A/M (1 byte)
+constexpr float    COMPASS_OFFSET_DEG = 0.0f;  // offset pemasangan fisik (+searah jarum jam) bila 0 deg tidak sejajar hidung robot
 constexpr int      CMPS12_CONNECT_TRIES = 10;
-constexpr uint32_t CMPS12_STALE_MS = 500;      // pembacaan lebih tua dari ini dianggap tidak siap
+constexpr uint32_t CMPS12_STALE_MS = 1500;     // beri ruang recovery I2C (1.5 s) terhadap spike noise motor
+constexpr uint32_t CMPS12_RETRY_MS = 150;      // jeda retry cepat saat recovery I2C
+constexpr uint32_t CMPS12_FREEZE_MS = 600;     // batas heading macet 0.0 deg saat motor diperintah berputar
 
 // ---- Roda: urutan [FL, FR, RL, RR] sesuai PRD ----
 enum Wheel : int { FL = 0, FR = 1, RL = 2, RR = 3, WHEEL_COUNT = 4 };
@@ -41,8 +45,11 @@ constexpr int STBY_FRONT = 4;    // R_STBY -> U3 (FL, FR)
 constexpr int STBY_REAR  = 27;   // L_STBY -> U2 (RL, RR)
 
 // Batas keamanan PWM selama bring-up. Naikkan bertahap setelah uji terangkat dan uji lantai lulus.
-constexpr int PWM_LIMIT = 150;       // PWM maksimum (dari 255)
-constexpr int PWM_MIN_START = 30;    // PWM minimum agar motor mulai berputar
+constexpr int PWM_LIMIT = 175;          // PWM maksimum dasar sebelum pengali trim per roda (dari 255)
+constexpr int PWM_GAIN_CEILING = 195;   // batas atas PWM absolut setelah WHEEL_GAIN > 1.0 (kurangi lonjakan arus stepdown +5V)
+constexpr int PWM_MIN_START = 40;       // PWM minimum agar motor mulai berputar halus tanpa hentakan
+// Trim pengali tiap roda [FL, FR, RL, RR] untuk mengompensasi beda RPM motor DC open-loop (0.80..1.25).
+constexpr float WHEEL_GAIN[WHEEL_COUNT] = {0.90f, 0.90f, 1.20f, 0.90f};
 
 // ---- Encoder (Tahap 3, belum tersedia di PCB) ----
 // Atur ENCODER_ENABLED = true setelah pin, CPR, dan RPM maksimum diukur dan pin diisi.
@@ -57,8 +64,12 @@ constexpr float WHEEL_RPM_MAX = 0.0f;         // RPM roda pada perintah 1.0 (bel
 constexpr float WHEEL_KFF = 0.0f, WHEEL_KS = 0.0f;
 constexpr float WHEEL_KP = 0.0f, WHEEL_KI = 0.0f, WHEEL_KD = 0.0f;
 
-// ---- GPS u-blox NEO-7M (GY-GPS6MU2) pada J10 ----
-// Pin dilihat dari ESP32: TX GPIO22 -> RX modul, RX GPIO23 <- TX modul.
+// ---- Sumber GPS: Full GPS HP (robot/gps/ext) atau onboard NEO-7M (J10) ----
+// true = Full GPS HP (abaikan UART NEO-7M sepenuhnya agar loncatan EMI NEO-7M tidak pernah masuk).
+constexpr bool     GPS_STRICT_PHONE_MODE = true;
+constexpr uint32_t EXT_GPS_TIMEOUT_MS = 3500;       // batas kesegaran paket GPS HP sebelum dianggap tidak aktif
+constexpr float    EXT_GPS_MAX_ACCURACY_M = 25.0f;  // referensi batas akurasi GPS HP (m)
+// Pin NEO-7M dilihat dari ESP32 (hanya aktif bila GPS_STRICT_PHONE_MODE = false): TX GPIO22, RX GPIO23.
 constexpr int      GPS_TX_PIN = 22;
 constexpr int      GPS_RX_PIN = 23;
 constexpr uint32_t GPS_BAUD_DEFAULT = 9600;       // bawaan NEO-7M dan baud fallback NMEA 1 Hz
@@ -72,56 +83,95 @@ constexpr uint32_t GPS_LOG_PERIOD_MS = 5000;      // log status GPS ke serial mo
 constexpr int      GPS_TASK_STACK = 4096;
 constexpr int      GPS_TASK_CORE = 0;
 
-// Gerbang kualitas GNSS (PRD 4.1 butir 3) dan estimasi posisi tanpa odometry.
-constexpr float GPS_HDOP_MAX = 3.0f;
-constexpr float GPS_JUMP_GATE_M = 3.0f;           // loncatan posisi maksimum antar fix yang diterima
-constexpr float GPS_MAX_SPEED_MPS = 1.5f;         // menambah toleransi loncatan seiring waktu
-constexpr uint32_t GPS_REACQUIRE_MS = 5000;       // fix ditolak terus selama ini: terima fix baru
-constexpr float GPS_ALPHA_MAX = 0.5f;             // bobot fix pada HDOP 1; berbanding terbalik dengan HDOP
-constexpr float GPS_ALPHA_MIN = 0.05f;
+// Gerbang kualitas GNSS (PRD 4.1 butir 3) dan Sensor Fusion 2D (GPS + CMPS12 50 Hz).
+constexpr float    GPS_HDOP_MAX = 3.8f;
+constexpr float    GPS_JUMP_GATE_M = 3.5f;          // loncatan posisi maksimum antar fix yang diterima (outlier gate)
+constexpr float    GPS_MAX_SPEED_MPS = 1.5f;        // menambah toleransi loncatan seiring waktu
+constexpr uint32_t GPS_REACQUIRE_MS = 5000;         // fix ditolak terus selama ini: terima fix baru
+constexpr uint32_t GPS_BRIDGE_MAX_MS = 5000;        // jembatan prediksi CMPS12 maks 5 s saat GPS hilang sesaat
+constexpr float    GPS_FUSION_GAIN = 0.22f;         // bobot koreksi GPS saat bergerak (redam jitter ~0.2x)
+constexpr float    GPS_FUSION_GAIN_MAX = 0.25f;     // batas atas koreksi GPS saat bergerak
+constexpr float    GPS_ALPHA_MAX = 0.50f;           // bobot fix saat diam/IDLE (tanpa prediksi kecepatan)
+constexpr float    GPS_ALPHA_MIN = 0.05f;
+constexpr float    FUSION_SPEED_INIT_MPS = 0.80f;   // estimasi awal kecepatan maju pada perintah 1.0 (tanpa encoder)
+constexpr float    FUSION_SPEED_MIN_MPS = 0.45f;    // batas bawah kalibrasi skala kecepatan otomatis
+constexpr float    FUSION_SPEED_MAX_MPS = 1.35f;    // batas atas kalibrasi skala kecepatan otomatis
+constexpr float    FUSION_SPEED_ALPHA = 0.05f;      // laju adaptasi kalibrasi kecepatan dari gps.speedMps
 
-// SET_HOME: rata-rata sejumlah fix terakhir yang lolos gerbang.
-constexpr int      HOME_SAMPLES = 5;
-constexpr uint32_t HOME_WINDOW_UBX_MS = 6000;     // 5 sampel pada 5 Hz (~1 s)
-constexpr uint32_t HOME_WINDOW_NMEA_MS = 12000;   // 5 sampel pada fallback 1 Hz (~5 s + toleransi HDOP)
-constexpr float    HOME_MAX_SPREAD_M = 3.0f;      // simpangan maksimum sampel terhadap rata-rata
+// SET_HOME: rata-rata sejumlah fix terakhir dengan sigma-clipping (> 2 sigma dibuang).
+constexpr int      HOME_SAMPLES = 3;
+constexpr float    HOME_SIGMA_CLIP = 2.0f;          // buang outlier > 2 * stdev sebelum rata-rata akhir
+constexpr uint32_t HOME_WINDOW_UBX_MS = 6000;       // sampel pada 5 Hz (~1 s)
+constexpr uint32_t HOME_WINDOW_NMEA_MS = 12000;     // sampel pada fallback 1 Hz (~3-5 s + toleransi HDOP)
+constexpr float    HOME_MAX_SPREAD_M = 4.0f;        // simpangan maksimum sampel tersisa terhadap rata-rata
 
-// Navigasi otonom (path following):
-// REQUIRE_GPS_FOR_PATH = false -> jalan mengikuti rute LOCAL_EN memakai dead reckoning + CMPS12
-// tanpa perlu sinyal GPS; ubah ke true saat pengujian lapangan berbasis GPS.
-constexpr bool  REQUIRE_GPS_FOR_PATH = false;
+// Navigasi otonom outdoor: GPS (posisi E/N) + CMPS12 9-DoF (heading 50 Hz + Sensor Fusion + Pure Pursuit).
+// Ubah REQUIRE_GPS_FOR_PATH = false bila ingin mode indoor CMPS12 saja (tanpa GPS).
+constexpr bool  REQUIRE_GPS_FOR_PATH = true;
+constexpr bool  REQUIRE_COMPASS_FOR_PATH = true;
 constexpr bool  PATH_FOLLOWING_ENABLED = true;
-constexpr float OPENLOOP_MAX_SPEED_MPS = 0.80f;   // kecepatan fisik pada perintah 1.0 (kalibrasi di lantai)
-constexpr float OPENLOOP_MIN_SPEED_MPS = 0.18f;   // kecepatan minimum saat mendekati waypoint akhir
-constexpr float WAYPOINT_RADIUS_M = 0.20f;        // radius perpindahan ke waypoint berikutnya (m)
-constexpr float PATH_SLOWDOWN_DIST_M = 0.60f;     // jarak mulai perlambatan di waypoint terakhir (m)
+
+// Parameter navigasi GPS + CMPS12 (Full Holonomic Drive-While-Turning + Sensor Fusion 50 Hz + Pure Pursuit).
+constexpr float    COMPASS_YAW_DEADBAND_DEG = 2.5f;   // error sudut <= 2.5 deg: bekukan integral, pertahankan bias wz
+constexpr float    HOLONOMIC_TURN_SLOW_DEG = 60.0f;   // bila |yawErr| > 60 deg, sedikit perlambat translasi agar wz punya ruang PWM
+constexpr float    HOLONOMIC_TURN_SPEED_SCALE = 0.65f;// skala kecepatan translasi saat belokan tajam (tetap jalan, tidak stop-pivot)
+constexpr float    PURE_PURSUIT_LOOKAHEAD_M = 2.5f;   // jarak titik kejar di depan proyeksi segmen (redam jitter GPS)
+constexpr float    PURE_PURSUIT_HEADING_SLEW_DPS = 45.0f; // batas laju perubahan target heading saat melaju (deg/s)
+constexpr float    GPS_ALONG_PASS_MARGIN_M = 0.25f;   // pindah waypoint bila proyeksi sudah melewati ujung segmen - 0.25 m
+constexpr float    GPS_ALONG_PASS_MAX_CTE_M = 2.50f;  // batas lateral agar cek along-track tidak salah picu
+
+// Parameter navigasi GPS (kecepatan, radius waypoint, dan fallback COG bila CMPS12 nonaktif).
+constexpr float    GPS_CRUISE_SPEED_MPS = 1.00f;      // kecepatan target yang dipetakan ke perintah maju 1.0
+constexpr float    GPS_MIN_FWD_CMD = 0.45f;           // perintah maju minimum agar robot tetap melaju (tidak berputar di tempat)
+constexpr float    GPS_WAYPOINT_RADIUS_M = 1.00f;     // radius perpindahan waypoint GPS + CMPS12 50 Hz (m)
+constexpr float    GPS_SLOWDOWN_DIST_M = 3.00f;      // jarak mulai perlambatan di waypoint akhir (m)
+constexpr float    GPS_COG_MIN_SPEED_MPS = 0.45f;    // kecepatan minimum RMC agar COG dianggap andal
+constexpr float    GPS_COG_MIN_DIST_M = 0.70f;       // perpindahan minimum (> jitter statis) untuk hitung COG cadangan
+constexpr uint32_t GPS_COG_STALE_MS = 3000;          // COG kedaluwarsa setelah 3 s tanpa gerak baru -> kembali lurus
+constexpr uint32_t GPS_STEER_PULSE_MS = 1000;        // durasi maksimum 1 koreksi belok sebelum ukur ulang COG lurus
+constexpr float    GPS_STEER_DEADBAND_DEG = 12.0f;   // error sudut <= 12 deg dianggap sudah lurus
+constexpr float    GPS_STEER_KP = 0.006f;            // belokan halus (wz per derajat error)
+constexpr float    GPS_STEER_MAX = 0.28f;            // batas belok maksimum agar lintasan melengkung lebar, tidak mutar di tempat
+
+// Parameter cadangan untuk mode dead reckoning lokal (bila REQUIRE_GPS_FOR_PATH = false).
+// true = 0 deg (+North di peta) mengikuti Utara kompas CMPS12 asli (sinkron dengan panah Live Map).
+// false = 0 deg (+North di peta) mengikuti arah hadap robot saat menekan SET_HOME.
+constexpr bool  DEADRECKONING_USE_COMPASS_NORTH = true;
+constexpr float OPENLOOP_MAX_SPEED_MPS = 0.80f;
+constexpr float OPENLOOP_MIN_SPEED_MPS = 0.18f;
+constexpr float WAYPOINT_RADIUS_M = 0.20f;
+constexpr float PATH_SLOWDOWN_DIST_M = 0.60f;
 
 // ---- Siklus kontrol dan pembatas dinamika ----
 constexpr uint32_t CONTROL_PERIOD_MS = 20;        // 50 Hz
 constexpr float SLEW_V_PER_S  = 2.0f;             // laju perubahan vx, vy (satuan perintah/detik)
 constexpr float SLEW_WZ_PER_S = 3.0f;
 
-// ---- Heading-hold PD (dari robot lama, di-skala ke waktu agar tak bergantung laju loop) ----
-constexpr float HEADING_KP = 3.0f;                // PWM per derajat
-constexpr float HEADING_KD = 15.0f;               // PWM per (derajat per 10 ms)
+// ---- Heading-hold PID (manual & otonom; KI cukup kuat untuk mengompensasi bias motor RL hingga ±0.35 wz) ----
+constexpr float HEADING_KP = 2.6f;                // PWM per derajat
+constexpr float HEADING_KI = 1.5f;                // PWM per (derajat * detik)
+constexpr float HEADING_I_MAX = 60.0f;            // batas anti-windup integral (derajat * detik -> maks ±90 PWM / ±0.35 wz)
+constexpr float HEADING_KD = 12.0f;               // PWM per (derajat per 10 ms), diredam agar tidak goyang
 constexpr float HEADING_KD_REF_S = 0.010f;        // loop lama berjalan tiap 10 ms
-constexpr float HEADING_HOLD_MAX = 0.5f;          // koreksi wz maksimum (satuan perintah)
+constexpr float HEADING_HOLD_MAX = 0.55f;         // koreksi wz maksimum (satuan perintah)
 constexpr float HOLD_TRANSLATE_MIN = 0.05f;       // hold aktif jika |vx| atau |vy| di atas ini
 constexpr float HOLD_ROTATE_MAX = 0.10f;          // |wz| manual di atas ini membatalkan hold
 
 // ---- Mode manual dan watchdog (PRD 5.3) ----
-constexpr uint32_t MANUAL_WATCHDOG_MS = 500;
-constexpr uint32_t COMMS_WATCHDOG_MS = 3000;
+constexpr uint32_t MANUAL_WATCHDOG_MS = 1200;     // tahan jitter Wi-Fi hotspot + HTTPS tanpa rem mendadak (lepas tombol tetap stop instan)
+constexpr uint32_t COMMS_WATCHDOG_MS = 10000;     // 10 detik tahan lag Wi-Fi outdoor; PAUSED_COMMS_LOSS otomatis lanjut saat link pulih
 
 // ---- Rute ----
 constexpr int MAX_WAYPOINTS = 64;
 
 // ---- Jaringan dan MQTT ----
 constexpr const char *MQTT_CLIENT_ID = "mecanum-esp32";
-constexpr int MQTT_KEEPALIVE_S = 5;
-constexpr int MQTT_BUFFER_BYTES = 8192;           // memuat rute 64 waypoint
-constexpr uint32_t TELEMETRY_PERIOD_MS = 100;     // 10 Hz
-constexpr uint32_t STATUS_REFRESH_MS = 5000;     // status diterbitkan ulang berkala (kualitas GPS berubah-ubah)
+constexpr int MQTT_KEEPALIVE_S = 15;               // tahan jitter singkat hotspot HP tanpa disconnect palsu
+constexpr int MQTT_BUFFER_BYTES = 8192;            // memuat rute 64 waypoint
+constexpr uint32_t WIFI_RECONNECT_MS = 8000;       // paksa WiFi.begin ulang bila terputus selama ini
+constexpr uint32_t TELEMETRY_PERIOD_MS = 100;      // 10 Hz saat RUNNING atau kontrol manual aktif
+constexpr uint32_t TELEMETRY_IDLE_PERIOD_MS = 250; // 4 Hz saat IDLE/PAUSED/STOPPED (hemat bandwidth Wi-Fi)
+constexpr uint32_t STATUS_REFRESH_MS = 5000;       // status diterbitkan ulang berkala (kualitas GPS & RSSI)
 constexpr int COMMS_TASK_STACK = 12288;
 constexpr int COMMS_TASK_CORE = 0;
 
@@ -132,5 +182,6 @@ constexpr const char *TOPIC_CMD_MISSION = "robot/cmd/mission";
 constexpr const char *TOPIC_CMD_MANUAL  = "robot/cmd/manual";
 constexpr const char *TOPIC_ACK       = "robot/ack";
 constexpr const char *TOPIC_HEARTBEAT = "robot/heartbeat";
+constexpr const char *TOPIC_GPS_EXT   = "robot/gps/ext";
 
 }  // namespace cfg

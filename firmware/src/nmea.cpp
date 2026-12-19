@@ -70,5 +70,19 @@ bool nmeaParse(const char *line, NmeaResult &out) {
     out = r;
     return true;
   }
+  if (strncmp(type, "RMC", 3) == 0 && nf >= 9) {
+    NmeaResult r;
+    r.kind = NmeaResult::RMC;
+    r.rmcValid = (f[2][0] == 'A');
+    if (r.rmcValid && f[7][0]) {
+      r.speedMps = (float)atof(f[7]) * 0.514444f;   // knot -> m/s
+    }
+    if (r.rmcValid && f[8][0]) {
+      r.hasCog = true;
+      r.cogDeg = (float)atof(f[8]);
+    }
+    out = r;
+    return true;
+  }
   return false;
 }

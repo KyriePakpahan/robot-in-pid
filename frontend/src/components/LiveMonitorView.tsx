@@ -55,6 +55,9 @@ function getHeroSubtitle(status: RobotStatus, wsConnected: boolean): string {
   if (!wsConnected || status.conn_state === "OFFLINE") {
     return "Offline | Disconnected";
   }
+  if (status.gps_mode === "PHONE_GPS" && (status.gps_fix_type ?? 0) >= 2) {
+    return "Online | Phone GPS";
+  }
   const gpsReady = (status.gps_fix_type ?? 0) >= 2 || (status.gps_sats ?? 0) >= 4;
   return gpsReady ? "Online | GPS ready" : "Online | Waiting for GPS";
 }

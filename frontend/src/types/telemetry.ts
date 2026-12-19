@@ -37,6 +37,8 @@ export interface RobotStatus {
   origin_set: boolean | null;
   origin_lat: number | null;
   origin_lon: number | null;
+  gps_mode?: string | null;
+  wifi_rssi?: number | null;
   fault_code: string | null;
   ts_ms: number | null;
 }
@@ -149,12 +151,42 @@ export interface ExperimentTelemetryResponse {
   samples: TelemetrySampleRow[];
 }
 
+export interface PhoneGpsPayload {
+  lat: number;
+  lon: number;
+  accuracy_m: number;
+  speed_mps?: number | null;
+  heading_deg?: number | null;
+  ts_ms?: number;
+}
+
+export interface PhoneGpsStatus {
+  active: boolean;
+  accuracy_m: number | null;
+  hdop: number | null;
+  sats: number | null;
+  lat: number | null;
+  lon: number | null;
+  age_ms: number | null;
+  fix_count: number;
+}
+
+export interface PhoneGpsIngestResponse {
+  accepted: boolean;
+  forwarded?: boolean;
+  reason?: string;
+  accuracy_m?: number;
+  max_accuracy_m?: number;
+  status: PhoneGpsStatus;
+}
+
 export interface HealthResponse {
   status: string;
   broker_connected: boolean;
   robot_status: RobotStatus;
   ws_clients: number;
   is_recording: boolean;
+  phone_gps?: PhoneGpsStatus;
 }
 
 export type WsEnvelope =
@@ -168,6 +200,68 @@ export interface ToastItem {
   id: string;
   tone: ToastTone;
   message: string;
+}
+
+export type PathRecordMode = "static" | "continuous";
+export type GpsCaptureQuality = "good" | "warn" | "poor";
+
+export interface RawTrailPoint {
+  east_m: number;
+  north_m: number;
+}
+
+export interface StaticCaptureResult {
+  wp_id: number;
+  east_m: number;
+  north_m: number;
+  raw_east_m: number;
+  raw_north_m: number;
+  lat: number | null;
+  lon: number | null;
+  target_speed_mps: number;
+  sample_count: number;
+  kept_count: number;
+  rejected_count: number;
+  stdev_m: number;
+  stdev_east_m: number;
+  stdev_north_m: number;
+  hdop_mean: number | null;
+  quality: GpsCaptureQuality;
+}
+
+export interface PathRecordStats {
+  raw_count: number;
+  filtered_count: number;
+  rejected_outliers: number;
+  simplified_count: number;
+  total_length_m: number;
+  mean_stdev_m?: number | null;
+  mean_hdop: number | null;
+  epsilon_m: number | null;
+}
+
+export interface PathRecordResult {
+  mode: PathRecordMode;
+  raw_trail: RawTrailPoint[];
+  waypoints: LocalWaypoint[];
+  captured_points?: StaticCaptureResult[];
+  stats: PathRecordStats;
+}
+
+export interface PathRecorderStatus {
+  active: boolean;
+  mode: PathRecordMode;
+  capturing_point: boolean;
+  sample_count: number;
+  point_count: number;
+  pending_point: StaticCaptureResult | null;
+  latest_pose: {
+    east_m: number;
+    north_m: number;
+    hdop: number | null;
+    sats: number;
+    fix_type: number;
+  } | null;
 }
 
 export type AppView = "monitor" | "routes";

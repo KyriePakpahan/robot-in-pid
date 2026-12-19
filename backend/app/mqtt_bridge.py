@@ -1,5 +1,8 @@
 import asyncio
+import json
 import logging
+import math
+import os
 import time
 from typing import Any, Optional
 
@@ -8,12 +11,14 @@ from pydantic import ValidationError
 
 from app.config import MqttTopics, Settings
 from app.database import Database
+from app.path_recorder import PathRecorderManager
 from app.recorder import TelemetryRecorder, latlon_to_local_en
 from app.schemas import (
     ConnState,
     HeartbeatPayload,
     ManualCommand,
     MissionCommand,
+    PhoneGpsPayload,
     RobotAck,
     RobotStatus,
     RobotTelemetry,
@@ -32,11 +37,13 @@ class MqttBridge:
         db: Database,
         recorder: TelemetryRecorder,
         ws_manager: WebSocketManager,
+        path_recorder: Optional[PathRecorderManager] = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.recorder = recorder
         self.ws_manager = ws_manager
+        self.path_recorder = path_recorder
 
         self.broker_connected: bool = False
         self.latest_status: RobotStatus = RobotStatus(conn_state=ConnState.OFFLINE)
@@ -48,6 +55,9 @@ class MqttBridge:
         self._stop_event = asyncio.Event()
         self._heartbeat_seq: int = 0
         self._pending_acks: dict[str, asyncio.Future[RobotAck]] = {}
+        self._phone_gps_last: Optional[dict[str, Any]] = None
+        self._phone_gps_rx_mono: float = 0.0
+        self._phone_gps_count: int = 0
 
     # start background tasks for MQTT listener and hearbeat tasks
     async def start(self) -> None:
@@ -76,7 +86,7 @@ class MqttBridge:
                     port=self.settings.mqtt_broker_port,
                     username=self.settings.mqtt_username,
                     password=self.settings.mqtt_password,
-                    identifier=self.settings.mqtt_client_id,
+                    identifier=f"{self.settings.mqtt_client_id}-{os.getpid()}",
                 ) as client:
                     self._client = client
                     self.broker_connected = True
@@ -177,6 +187,12 @@ class MqttBridge:
             origin_lon=self.origin_lon,
             server_ts_unix_ms=server_ts,
         )
+        if self.path_recorder is not None:
+            self.path_recorder.on_telemetry(
+                telemetry,
+                origin_lat=self.origin_lat,
+                origin_lon=self.origin_lon,
+            )
 
         raw_e, raw_n = latlon_to_local_en(
             telemetry.lat, telemetry.lon, self.origin_lat, self.origin_lon
@@ -242,4 +258,82 @@ class MqttBridge:
             qos=MqttTopics.CMD_MANUAL.qos,
             retain=MqttTopics.CMD_MANUAL.retain,
         )
+
+    def get_phone_gps_status(self, stale_s: float = 3.5) -> dict[str, Any]:
+        if self._phone_gps_last is None or self._phone_gps_rx_mono <= 0.0:
+            return {
+                "active": False,
+                "accuracy_m": None,
+                "hdop": None,
+                "sats": None,
+                "lat": None,
+                "lon": None,
+                "age_ms": None,
+                "fix_count": self._phone_gps_count,
+            }
+        age_s = max(0.0, time.monotonic() - self._phone_gps_rx_mono)
+        return {
+            "active": age_s <= stale_s,
+            "accuracy_m": self._phone_gps_last["accuracy_m"],
+            "hdop": self._phone_gps_last["hdop"],
+            "sats": self._phone_gps_last["sats"],
+            "lat": self._phone_gps_last["lat"],
+            "lon": self._phone_gps_last["lon"],
+            "age_ms": int(round(age_s * 1000)),
+            "fix_count": self._phone_gps_count,
+        }
+
+    async def publish_external_gps(self, payload: PhoneGpsPayload) -> dict[str, Any]:
+        acc = float(payload.accuracy_m)
+        hdop = round(max(0.7, min(10.0, acc / 4.0)), 2)
+        if acc <= 5.0:
+            sats = 12
+        elif acc <= 10.0:
+            sats = 9
+        elif acc <= 20.0:
+            sats = 7
+        else:
+            sats = 5
+
+        speed = (
+            round(float(payload.speed_mps), 2)
+            if payload.speed_mps is not None and math.isfinite(payload.speed_mps)
+            else 0.0
+        )
+        cog = (
+            round(float(payload.heading_deg) % 360.0, 1)
+            if payload.heading_deg is not None and math.isfinite(payload.heading_deg)
+            else None
+        )
+
+        ext_msg: dict[str, Any] = {
+            "lat": round(float(payload.lat), 7),
+            "lon": round(float(payload.lon), 7),
+            "hdop": hdop,
+            "sats": sats,
+            "speed_mps": speed,
+            "accuracy_m": round(acc, 2),
+        }
+        if cog is not None:
+            ext_msg["cog_deg"] = cog
+
+        self._phone_gps_last = ext_msg
+        self._phone_gps_rx_mono = time.monotonic()
+        self._phone_gps_count += 1
+
+        forwarded = False
+        if self.broker_connected and self._client is not None:
+            await self._client.publish(
+                MqttTopics.GPS_EXT.topic,
+                payload=json.dumps(ext_msg, separators=(",", ":")),
+                qos=MqttTopics.GPS_EXT.qos,
+                retain=MqttTopics.GPS_EXT.retain,
+            )
+            forwarded = True
+
+        return {
+            "accepted": True,
+            "forwarded": forwarded,
+            "status": self.get_phone_gps_status(),
+        }
 

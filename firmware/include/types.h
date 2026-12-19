@@ -65,6 +65,7 @@ struct Snapshot {
   char gpsMode[12];
   bool manualActive;
   char faultCode[24];
+  bool headingValid;
   float heading_deg, yawRate_dps;
   float targetVx, targetVy, targetWz;
   bool  measVelValid;

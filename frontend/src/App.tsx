@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLiveSocket } from "./hooks/useLiveSocket";
+import { usePhoneGps } from "./hooks/usePhoneGps";
 import { api, FriendlyApiError, friendlyAckReason } from "./services/api";
 import {
   formatRunTimestamp,
@@ -14,6 +15,7 @@ import {
   type ToastTone,
 } from "./types/telemetry";
 import { LiveMonitorView } from "./components/LiveMonitorView";
+import { PhoneGpsView } from "./components/PhoneGpsView";
 import { RoutesAndRunsView } from "./components/RoutesAndRunsView";
 import {
   ConfirmDeleteModal,
@@ -37,6 +39,10 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [offlineDismissed, setOfflineDismissed] = useState(false);
   const handledCmdIdsRef = useRef<Set<string>>(new Set());
+  const isPhoneGpsStandalone =
+    typeof window !== "undefined" &&
+    window.location.pathname.replace(/\/+$/, "") === "/phone-gps";
+  const phoneGps = usePhoneGps();
 
   // Modal & Popover states
   const [importOpen, setImportOpen] = useState(false);
@@ -90,6 +96,7 @@ export function App() {
     reconnect,
     refreshHealth,
     setRecordingHint,
+    sendWsManual,
   } = useLiveSocket(handleAck);
 
   const loadWorkspaceData = useCallback(async () => {
@@ -264,6 +271,16 @@ export function App() {
     [routes]
   );
 
+  if (isPhoneGpsStandalone) {
+    return (
+      <PhoneGpsView
+        phoneGps={phoneGps}
+        robotOnline={wsConnected && brokerConnected && robotStatus.conn_state === "ONLINE"}
+        compassReady={Boolean(robotStatus.cmps12_ready)}
+      />
+    );
+  }
+
   return (
     <main className="min-h-[100dvh] w-full bg-[#CCD1D6] text-[#111318]">
       {view === "monitor" ? (
@@ -293,6 +310,11 @@ export function App() {
           routes={routes}
           experiments={experiments}
           activeRouteId={activeRouteId}
+          robotStatus={robotStatus}
+          phoneGps={phoneGps}
+          sendWsManual={sendWsManual}
+          storeRef={storeRef}
+          subscribeTelemetry={subscribeTelemetry}
           isRobotRunning={isRobotRunning}
           isRecording={isRecording}
           onSwitchView={setView}
@@ -369,6 +391,7 @@ export function App() {
         brokerConnected={brokerConnected}
         wsClients={wsClients}
         robotStatus={robotStatus}
+        phoneGps={phoneGps}
         onReconnect={() => {
           reconnect();
           void loadWorkspaceData();
